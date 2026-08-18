@@ -1,0 +1,345 @@
+# -*- coding: utf-8 -*-
+"""Главное окно: 3 вкладки (Исходник / Содержимое / Экспорт), меню Файл.
+Оркестрация: live-preview SVG, экспорт (SVG+PDF+ZIP) в фоновом потоке.
+API для run.py --smoke: MainApp.load_card(card), MainApp.current_card().
+Бренд «Vector Business Cards» не переводится — один во всех локалях."""
+import os
+import sys
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QAction, QFont, QIcon, QPixmap
+from PyQt6.QtWidgets import (QMainWindow, QTabWidget, QSplitter, QVBoxLayout,
+                             QHBoxLayout, QPushButton, QCheckBox, QPlainTextEdit,
+                             QFileDialog, QMessageBox, QApplication, QWidget,
+                             QLineEdit, QTextEdit, QComboBox)
+
+import config
+import i18n
+from core import card_model, fonts
+from templates import classic
+from gui.image_pane import ImagePane
+from gui.content_pane import ContentPane
+from gui.preview_pane import PreviewPane
+from gui.export_worker import ExportWorker
+
+BRAND = "Vector Business Cards"
+
+
+class MainApp(QMainWindow):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(BRAND)
+        self.resize(1180, 760)
+        self._worker = None
+        self._last_out = None
+        self._pdf_side = "front"
+
+        self._tabs = QTabWidget()
+        self._image = ImagePane()
+        self._content = ContentPane()
+        self._preview = PreviewPane()
+
+        # Вкладка 2: форма + живое превью
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(self._content)
+        split.addWidget(self._preview)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        split.setSizes([520, 660])
+
+        self._tabs.addTab(self._image, i18n.tr("tab.source"))
+        self._tabs.addTab(split, i18n.tr("tab.content"))
+        self._tabs.addTab(self._build_export_tab(), i18n.tr("tab.export"))
+        self.setCentralWidget(self._tabs)
+
+        self._build_menu()
+        self.statusBar().showMessage(i18n.tr("st.ready"))
+
+        # связи
+        self._content.changed.connect(self._refresh_preview)
+        self._content.changed.connect(self._sync_undo_redo)
+        self._image.logo_traced.connect(self._on_logo_traced)
+        self._image.color_picked.connect(self._content.set_color)
+        self._preview.pdf_preview_requested.connect(self._preview_as_pdf)
+        self._preview.offset_committed.connect(self._content.set_layout_offset)
+        self._preview.layout_reset_requested.connect(
+            lambda: self._content.reset_layout(self._preview.current_side()))
+        self._refresh_preview()
+
+    # --- вкладки / меню ---
+    def _build_export_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        row = QHBoxLayout()
+        self.cb_pdf = QCheckBox(i18n.tr("ex.pdf"))
+        self.cb_pdf.setChecked(True)
+        self.cb_zip = QCheckBox(i18n.tr("ex.zip"))
+        self.cb_zip.setChecked(True)
+        self.b_export = QPushButton(i18n.tr("ex.export"))
+        self.b_export.setMinimumWidth(200)
+        self.b_export.clicked.connect(self.do_export)
+        self.b_open = QPushButton(i18n.tr("ex.open"))
+        self.b_open.clicked.connect(self._open_folder)
+        row.addWidget(self.b_export, 1)
+        row.addWidget(self.b_open)
+        lay.addLayout(row)
+        crow = QHBoxLayout()
+        crow.addWidget(self.cb_pdf)
+        crow.addWidget(self.cb_zip)
+        crow.addStretch(1)
+        lay.addLayout(crow)
+        self.cb_curves = QCheckBox(i18n.tr("ex.curves"))
+        self.cb_curves.setChecked(True)
+        lay.addWidget(self.cb_curves)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.StyleHint.Monospace)
+        self.log.setFont(f)
+        lay.addWidget(self.log, 1)
+        return w
+
+    def _build_menu(self):
+        bar = self.menuBar()
+        self._set_logo(bar)
+        # Выбор языка — правый верхний угол, имена на собственных языках.
+        self.cb_lang = QComboBox()
+        for code, native in i18n.LANGS:
+            self.cb_lang.addItem(native, code)
+        self.cb_lang.setCurrentIndex(0)  # LANGS[0] = ru — язык по умолчанию
+        self.cb_lang.currentIndexChanged.connect(self._on_lang)
+        bar.setCornerWidget(self.cb_lang, Qt.Corner.TopRightCorner)
+        self._m_file = bar.addMenu(i18n.tr("menu.file"))
+        self.a_open = QAction(i18n.tr("m.open"), self)
+        self.a_open.setShortcut("Ctrl+O")
+        self.a_open.triggered.connect(self.open_project)
+        self.a_save = QAction(i18n.tr("m.save"), self)
+        self.a_save.setShortcut("Ctrl+S")
+        self.a_save.triggered.connect(self.save_project)
+        self.a_sample = QAction(i18n.tr("m.sample"), self)
+        self.a_sample.triggered.connect(self.load_sample)
+        self._m_file.addAction(self.a_open)
+        self._m_file.addAction(self.a_save)
+        self._m_file.addAction(self.a_sample)
+
+        # Правка: undo/redo раскладки (холст). Фокус в текстовом поле — undo текста.
+        self._m_edit = bar.addMenu(i18n.tr("menu.edit"))
+        self.a_undo = QAction(i18n.tr("m.undo"), self)
+        self.a_undo.setShortcut("Ctrl+Z")
+        self.a_undo.triggered.connect(self._on_undo)
+        self.a_redo = QAction(i18n.tr("m.redo"), self)
+        self.a_redo.setShortcut("Ctrl+Y")
+        self.a_redo.triggered.connect(self._on_redo)
+        self._m_edit.addAction(self.a_undo)
+        self._m_edit.addAction(self.a_redo)
+        self._sync_undo_redo()
+
+    # --- i18n ---
+    def _on_lang(self, idx):
+        code = self.cb_lang.itemData(idx)
+        if code == i18n.current() or not i18n.set_language(code):
+            return
+        # RTL (арабский): Qt зеркалит раскладки форм/меню; холст превью НЕ
+        # зеркалится — он рисует в собственных координатах сцены.
+        QApplication.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft if code in i18n.RTL
+            else Qt.LayoutDirection.LeftToRight)
+        self.retranslate_all()
+        self.statusBar().showMessage(i18n.tr("st.ready"))  # сбросить устаревший текст
+
+    def retranslate_all(self):
+        """Смена языка: вкладки/меню/экспорт-вкладка + retranslate() панелей.
+        Бренд (название окна) не переводится."""
+        self._tabs.setTabText(0, i18n.tr("tab.source"))
+        self._tabs.setTabText(1, i18n.tr("tab.content"))
+        self._tabs.setTabText(2, i18n.tr("tab.export"))
+        self._m_file.setTitle(i18n.tr("menu.file"))
+        self._m_edit.setTitle(i18n.tr("menu.edit"))
+        self.a_open.setText(i18n.tr("m.open"))
+        self.a_save.setText(i18n.tr("m.save"))
+        self.a_sample.setText(i18n.tr("m.sample"))
+        self.a_undo.setText(i18n.tr("m.undo"))
+        self.a_redo.setText(i18n.tr("m.redo"))
+        self.cb_pdf.setText(i18n.tr("ex.pdf"))
+        self.cb_zip.setText(i18n.tr("ex.zip"))
+        self.b_export.setText(i18n.tr("ex.export"))
+        self.b_open.setText(i18n.tr("ex.open"))
+        self.cb_curves.setText(i18n.tr("ex.curves"))
+        self._image.retranslate()
+        self._content.retranslate()
+        self._preview.retranslate()
+
+    def _sync_undo_redo(self):
+        self.a_undo.setEnabled(self._content.has_undo())
+        self.a_redo.setEnabled(self._content.has_redo())
+
+    def _text_field_under_focus(self):
+        fw = QApplication.focusWidget()
+        return fw if isinstance(fw, (QLineEdit, QPlainTextEdit, QTextEdit)) else None
+
+    def _on_undo(self):
+        fw = self._text_field_under_focus()
+        if fw is not None and fw.isUndoAvailable():
+            fw.undo()  # отмена набора текста — раскладка не трогается
+        else:
+            self._content.undo()
+
+    def _on_redo(self):
+        fw = self._text_field_under_focus()
+        if fw is not None and fw.isRedoAvailable():
+            fw.redo()
+        else:
+            self._content.redo()
+
+    def _set_logo(self, bar):
+        """Единственное лого — иконка окна (тайтл-бар + панель задач).
+        Угол меню перед «Файл» оставлен чистым."""
+        pm = QPixmap(config.LOGO_PATH)
+        if pm.isNull():
+            return
+        self.setWindowIcon(QIcon(pm))
+
+    # --- публичное API (run.py --smoke) ---
+    def current_card(self):
+        return self._content.card()
+
+    def load_card(self, card):
+        self._content.apply_card(card)
+        self._refresh_preview()
+
+    def load_sample(self):
+        self.load_card(card_model.load_sample())
+        self.statusBar().showMessage(i18n.tr("st.sample"))
+
+    # --- превью ---
+    def _refresh_preview(self):
+        card = self._content.card()
+        try:
+            front = classic.build_front(card, guides=False)
+            back = classic.build_back(card, guides=False)
+        except Exception as e:
+            # Например, URL QR длиннее лимита segno: не роняем GUI, показываем причину.
+            self.statusBar().showMessage(i18n.tr("st.svg_err", e=e))
+            return
+        self._preview.set_both(front, back)
+        self._preview.set_card(card)
+
+    def _on_logo_traced(self, d, w, h):
+        self._content.set_logo(d, w, h)
+        self.statusBar().showMessage(i18n.tr("st.logo"))
+
+    # --- экспорт ---
+    def _busy(self, on):
+        self.b_export.setEnabled(not on)
+        self.b_open.setEnabled(not on)
+
+    def _worker_log(self, msg):
+        self.log.appendPlainText(msg)
+
+    def _worker_done(self, ok, kind, path):
+        self._busy(False)
+        if kind == "preview":
+            if ok:
+                self._preview.show_png(path, self._pdf_side)
+                self.statusBar().showMessage(i18n.tr("st.pdf_view"))
+            return
+        if ok:
+            self._last_out = path
+            self.statusBar().showMessage(i18n.tr("st.export_ok", path=path))
+            QMessageBox.information(self, i18n.tr("dlg.export"),
+                                    i18n.tr("dlg.export_ok", path=path))
+        else:
+            self.statusBar().showMessage(i18n.tr("st.error", path=path))
+            QMessageBox.warning(self, i18n.tr("dlg.export"),
+                                i18n.tr("dlg.export_fail", path=path))
+
+    def do_export(self):
+        if self._worker is not None and self._worker.isRunning():
+            return
+        card = self._content.card()
+        worker = ExportWorker(card,
+                              do_pdf=self.cb_pdf.isChecked(),
+                              do_zip=self.cb_zip.isChecked(),
+                              curves=self.cb_curves.isChecked())
+        self._worker = worker
+        worker.log.connect(self._worker_log)
+        worker.done.connect(self._worker_done)
+        self.log.clear()
+        self._busy(True)
+        worker.start()
+
+    def _preview_as_pdf(self):
+        if self._worker is not None and self._worker.isRunning():
+            return
+        card = self._content.card()
+        side = self._preview.current_side()
+        self._pdf_side = side
+        # Адаптивный DPI: рендер в точечном размере холста экрана — без пикселей.
+        w_px = self._preview.device_canvas_width()
+        dpi = 300
+        if w_px > 0:
+            dpi = int(max(150, min(600, w_px / (card.spec.field_w / 25.4))))
+        worker = ExportWorker(card, do_pdf=False, do_zip=False, preview_side=side,
+                              preview_dpi=dpi, curves=self.cb_curves.isChecked())
+        self._worker = worker
+        worker.log.connect(self._worker_log)
+        worker.done.connect(self._worker_done)
+        self._busy(True)
+        worker.start()
+
+    def _open_folder(self):
+        if not self._last_out or not os.path.isdir(self._last_out):
+            QMessageBox.information(self, i18n.tr("dlg.folder"),
+                                    i18n.tr("dlg.folder_no_export"))
+            return
+        os.startfile(self._last_out)
+
+    def closeEvent(self, e):
+        if self._worker is not None and self._worker.isRunning():
+            if QMessageBox.question(self, i18n.tr("dlg.quit"),
+                                    i18n.tr("dlg.quit_export")) \
+                    != QMessageBox.StandardButton.Yes:
+                e.ignore()
+                return
+        e.accept()
+
+    # --- проекты ---
+    def open_project(self):
+        path, _ = QFileDialog.getOpenFileName(self, i18n.tr("fd.open"), "",
+                                              i18n.tr("fd.filter"))
+        if not path:
+            return
+        try:
+            self.load_card(card_model.Card.load(path))
+            self.statusBar().showMessage(
+                i18n.tr("st.project", name=os.path.basename(path)))
+        except Exception as e:
+            QMessageBox.warning(self, i18n.tr("dlg.project"),
+                                i18n.tr("dlg.open_fail", e=e))
+
+    def save_project(self):
+        path, _ = QFileDialog.getSaveFileName(self, i18n.tr("fd.save"), "",
+                                              i18n.tr("fd.filter"))
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            self._content.card().save(path)
+            self.statusBar().showMessage(i18n.tr("st.saved", path=path))
+        except Exception as e:
+            QMessageBox.warning(self, i18n.tr("dlg.project"),
+                                i18n.tr("dlg.save_fail", e=e))
+
+
+def main():
+    app = QApplication(sys.argv)
+    fonts.register_qt_fonts()  # встроенные TTF: превью QSvgRenderer резолвит family
+    win = MainApp()
+    try:
+        win.load_sample()  # стартовый обезличенный шаблон
+    except Exception as e:
+        QMessageBox.warning(win, i18n.tr("dlg.start"),
+                            i18n.tr("dlg.sample_fail", e=e))
+    win.show()
+    return app.exec()

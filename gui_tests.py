@@ -1,0 +1,750 @@
+# -*- coding: utf-8 -*-
+"""Offscreen-сценарии GUI (без ручных кликов):  python gui_tests.py
+
+Покрыто: загрузка example, вырожденные случаи (нулевой логотип, URL QR за
+лимитом segno, кавычки в имени шрифта), загрузка alpha/16-битных PNG,
+трассировка логотипа, палитра, round-trip проекта (JSON), превью (PNG vs SVG,
+стороны), ПОЛНЫЙ экспорт (SVG+PDF+ZIP+проверка QR), превью «как в PDF»
+(адаптивный DPI + кнопка «Вектор»), форма (группа «Стиль текста»), раскладка:
+apply_snaps (unit) + E2E-драги со снапом + reset + round-trip layout,
+QR-рама: регрессия стирания старого места при драге (AA-гало QSvgRenderer),
+i18n: 9 языков, смена языка, RTL, сохранение state.
+Скриншоты — в test_shots/ (путь каждого — в лог).
+Exit 0 — всё зелёное, 1 — есть FAIL.
+"""
+import glob
+import os
+import re
+import sys
+import tempfile
+import zipfile
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import cv2
+import numpy as np
+from PyQt6.QtCore import QByteArray, QEvent, QEventLoop, QPointF, QRectF, QTimer, Qt
+from PyQt6.QtGui import QColor, QKeyEvent, QMouseEvent, QPainter, QPixmap
+from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtWidgets import QApplication, QTabWidget
+
+import config
+import i18n
+from core import card_model as cm
+from core import fonts, logo_trace, pdf_export, verify
+from gui.app import MainApp
+from gui.export_worker import ExportWorker
+from gui.layout_editor import apply_snaps
+from templates import classic, curves
+
+FAILS = []
+SHOTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_shots")
+
+
+def check(name, cond, extra=""):
+    tag = "PASS" if cond else "FAIL"
+    line = f"  [{tag}] {name}"
+    if extra and not cond:
+        line += f"  <- {extra}"
+    print(line)
+    if not cond:
+        FAILS.append(name)
+
+
+def shot(widget, name):
+    """Скриншот виджета в test_shots/; путь печатается в лог."""
+    os.makedirs(SHOTS, exist_ok=True)
+    path = os.path.join(SHOTS, name)
+    widget.grab().save(path)
+    print(f"  [shot] {path}")
+    return path
+
+
+def load_fallback_fonts():
+    """Offscreen-платформа не подгружает системную БД шрифтов (0 шрифтов),
+    и весь текст (виджеты, SVG) рендерится пиктограммами .notdef. Явно
+    подгружаем Windows-фолбэки (Georgia/Arial/Times) — те же фолбэки, что
+    пользователь видит в GUI на экране; скриншоты отражают реальное."""
+    from PyQt6.QtGui import QFontDatabase
+    d = r"C:\Windows\Fonts"
+    for f in ("georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf",
+              "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf",
+              "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"):
+        p = os.path.join(d, f)
+        if os.path.exists(p):
+            QFontDatabase.addApplicationFont(p)
+
+
+def cream_bbox(pm):
+    """Bbox кремового фона карточки (#F4EEE6) в px — None, если не найдено."""
+    img = pm.toImage()
+    xs, ys = [], []
+    for y in range(0, img.height(), 3):
+        for x in range(0, img.width(), 3):
+            c = img.pixelColor(x, y)
+            if c.red() >= 240 and 232 <= c.green() <= 242 and 224 <= c.blue() <= 236:
+                xs.append(x)
+                ys.append(y)
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def qme(t, pos):
+    """Синтетическое QMouseEvent (PyQt6: localPos, windowPos, screenPos)."""
+    g = QPointF(pos.x() + 500, pos.y() + 500)
+    return QMouseEvent(t, pos, g, g, Qt.MouseButton.LeftButton,
+                       Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+
+
+def run_worker(worker, timeout_ms=180000):
+    """Прогоняет ExportWorker в событийном цикле до done (или таймаут)."""
+    res = {"ok": False, "kind": "", "path": ""}
+    lines = []
+    worker.log.connect(lines.append)
+    worker.done.connect(lambda ok, kind, path: res.update(ok=ok, kind=kind, path=path))
+    loop = QEventLoop()
+    worker.done.connect(loop.quit)
+    QTimer.singleShot(timeout_ms, loop.quit)
+    worker.start()
+    loop.exec()
+    worker.wait(10000)
+    return res, lines
+
+
+def main():
+    app = QApplication(sys.argv)
+    load_fallback_fonts()
+    fonts.register_qt_fonts()  # встроенные TTF (Playfair/Montserrat) для превью
+    win = MainApp()
+    tmp = tempfile.mkdtemp(prefix="vkv_test_")
+    chrome = config.find_chrome()
+
+    print("[1] Пример (обезличенный)")
+    win.load_sample()
+    card = win.current_card()
+    check("имя-плейсхолдер", card.front.name == "Твоё имя", card.front.name)
+    check("эмблема в векторе", len(card.front.logo_d) > 100, str(len(card.front.logo_d)))
+    check("QR-заглушки", card.back.qr_ig.startswith("stub:")
+          and card.back.qr_tg.startswith("stub:"),
+          f"{card.back.qr_ig} / {card.back.qr_tg}")
+    _cw = win.menuBar().cornerWidget(Qt.Corner.TopLeftCorner)
+    check("лого: левый угол меню чистый (виджет не задан)", _cw is None,
+          type(_cw).__name__ if _cw is not None else "None")
+    check("лого: иконка окна задана", not win.windowIcon().isNull())
+    check("кнопка исходника: две строки",
+          win._image.b_open.text().count("\n") == 1, repr(win._image.b_open.text()))
+    check("заголовок окна = бренд",
+          win.windowTitle() == "Vector Business Cards", win.windowTitle())
+
+    # Показываем окно (offscreen) один раз: вкладки/сплиттер/холсты получают
+    # размеры — дальше используются геометрия формы и px-размеры редактора.
+    tabs = win.findChild(QTabWidget)
+    win.show()
+    app.processEvents()
+    tabs.setCurrentIndex(1)  # вкладка «Содержимое»: форма + превью
+    app.processEvents()
+
+    print("[2] Вырожденные случаи")
+    c = win.current_card()
+    c.front.logo_w = 0  # логотип есть, а размер viewBox — ноль (рука/баг)
+    try:
+        front = classic.build_front(c)
+        okxml, err = verify.check_svg_xml(front)
+        check("logo_w=0 + logo_d: build_front без крэша", okxml, err)
+    except Exception as e:
+        check("logo_w=0 + logo_d: build_front без крэша", False, repr(e))
+
+    c = win.current_card()
+    c.spec.serif = 'Playfair "Display", Georgia, serif'
+    front = classic.build_front(c)
+    okxml, err = verify.check_svg_xml(front)
+    check("кавычки в имени шрифта -> валидный XML", okxml, err)
+
+    win._content.e_qrtg.setText("https://example.com/" + "a" * 4000)
+    try:
+        win._refresh_preview()
+        ok = win.statusBar().currentMessage().startswith("Ошибка сборки SVG")
+        check("URL QR за лимитом segno: GUI не падает", ok,
+              win.statusBar().currentMessage())
+    except Exception as e:
+        check("URL QR за лимитом segno: GUI не падает", False, repr(e))
+    win.load_sample()
+
+    print("[5] Загрузка растра (альфа / 16 бит)")
+    bgra = np.zeros((40, 60, 4), np.uint8)
+    bgra[:, :, 3] = 255
+    bgra[39, 59] = (200, 150, 50, 255)  # угол: BGR
+    p5 = os.path.join(tmp, "alpha.png")
+    cv2.imwrite(p5, bgra)
+    win._image._load_image(p5)
+    px = win._image._item.pixmap().toImage().pixelColor(59, 39)
+    check("альфа-PNG: пиксель угла RGB(50,150,200)",
+          (px.red(), px.green(), px.blue()) == (50, 150, 200), str(px.getRgb()))
+
+    p6 = os.path.join(tmp, "16bit.png")
+    cv2.imwrite(p6, np.full((20, 30, 3), 300, np.uint16))
+    win._image._load_image(p6)
+    check("16-битный PNG -> 8 бит",
+          win._image._img is not None and win._image._img.dtype == np.uint8,
+          str(getattr(win._image._img, "dtype", None)))
+
+    print("[7] Трассировка логотипа")
+    src = np.full((200, 300, 3), 240, np.uint8)
+    src[40:160, 60:240] = 50     # тёмный прямоугольник («чернило»)
+    src[80:120, 120:160] = 240   # светлое отверстие
+    try:
+        res = logo_trace.trace_logo(src, (50, 30, 250, 170))
+        check("трассировка: path не пуст", len(res["d"]) > 0)
+        check("трассировка: внешний контур + отверстие", res["d"].count("M") >= 2,
+              str(res["d"].count("M")))
+        check("трассировка: размеры кропа", res["w"] > 0 and res["h"] > 0,
+              f"{res['w']}x{res['h']}")
+        win._content.set_logo(res["d"], res["w"], res["h"])
+        front = classic.build_front(win.current_card())
+        okxml, err = verify.check_svg_xml(front)
+        check("логотип на карточке: SVG валиден, path на месте",
+              okxml and res["d"][:30] in front, err)
+    except Exception as e:
+        check("трассировка синтетического логотипа", False, repr(e))
+    win.load_sample()
+
+    print("[8] Палитра")
+    win._content.set_color("accent", "#123456")
+    check("set_color: слот обновлён", win._content._colors["accent"] == "#123456",
+          win._content._colors["accent"])
+    win.load_sample()
+
+    print("[9] Проект: save/load")
+    c = win.current_card()
+    pj = os.path.join(tmp, "proj.json")
+    c.save(pj)
+    c2 = cm.Card.load(pj)
+    check("round-trip: поля совпадают", c.to_dict() == c2.to_dict())
+    d = c.to_dict()
+    d["back"]["services_left"] = "услуга 1\nуслуга 2"  # рукоправленный JSON
+    c3 = cm.Card.from_dict(d)
+    check("рукоправленный JSON: строка -> список услуг",
+          c3.back.services_left == ["услуга 1", "услуга 2"], repr(c3.back.services_left))
+
+    print("[10] Превью")
+    prev = win._preview
+    prev.set_both(classic.build_front(win.current_card(), guides=False),
+                  classic.build_back(win.current_card(), guides=False))
+    bb = cream_bbox(prev._canvas.grab())
+    check("пропорции карточки в превью = 96:56 (aspect-fit, без растяжки)",
+          bb is not None and abs((bb[2] - bb[0] + 1) / (bb[3] - bb[1] + 1) - 96 / 56) < 0.03,
+          repr(bb))
+    pngx = os.path.join(tmp, "prev.png")
+    cv2.imwrite(pngx, np.zeros((100, 200, 3), np.uint8))
+    prev.show_png(pngx, "front")
+    check("show_png: PNG загружен и прикован к стороне",
+          prev._png is not None and prev._png_side == "front")
+    prev.set_both(classic.build_front(win.current_card(), guides=False),
+                  classic.build_back(win.current_card(), guides=False))
+    check("смена контента: старый PNG сброшен", prev._png is None)
+    check("кнопки сторон checkable", prev._bf.isCheckable() and prev._bb.isCheckable())
+    prev.show_side("back")
+    check("переключение стороны", prev.current_side() == "back")
+    prev.show_side("front")
+
+    print("[14] Форма: группа «Стиль текста» (regression: строки вместо полей шрифтов)")
+    cp = win._content
+    check("e_serif/e_sans убраны из формы",
+          not hasattr(cp, "e_serif") and not hasattr(cp, "e_sans"))
+    want = {"name", "title", "slogan", "header", "services_left",
+            "services_right", "role", "bname", "phone"}
+    check("9 строк стиля (все текстовые блоки)", set(cp._st_size) == want,
+          str(sorted(cp._st_size)))
+    check("спинбоксы: 1.0–12.0 мм, шаг 0.05",
+          all(abs(s.minimum() - 1.0) < 1e-9 and abs(s.maximum() - 12.0) < 1e-9
+              and abs(s.singleStep() - 0.05) < 1e-9 for s in cp._st_size.values()))
+    check("комбо: только встроенные семьи",
+          all(set(c.itemText(i) for i in range(c.count())) == set(fonts.FONT_FAMILIES)
+              for c in cp._st_font.values()))
+    g1, g2 = cp._st_size["name"].geometry(), cp._st_size["title"].geometry()
+    check("ряды не пересекаются (пересечения сетки нет)",
+          g1.intersected(g2).isNull(), f"{g1} / {g2}")
+    # функционально: изменение строки -> card.style
+    base = win.current_card()  # карточка до правок (стиль пустой) — для сброса
+    cp._st_size["name"].setValue(7.0)
+    st = cp.card().style
+    check("кегль 7.0 мм -> card.style", st.get("name", {}).get("size") == 7.0, repr(st))
+    cp._st_bold["title"].setChecked(True)
+    cp._st_italic["slogan"].setChecked(True)
+    cp._st_font["phone"].setCurrentText("Playfair Display")
+    st = cp.card().style
+    check("B/I/шрифт -> card.style",
+          st.get("title", {}).get("bold") is True
+          and st.get("slogan", {}).get("italic") is True
+          and st.get("phone", {}).get("font") == "Playfair Display", repr(st))
+    cp.apply_card(base)
+    check("дефолты: card.style пустой", cp.card().style == {}, repr(cp.card().style))
+    shot(win, "tab2_style.png")
+
+    print("[12] Полный экспорт classic (SVG с живым текстом + PDF + ZIP)")
+    if not chrome:
+        check("Chrome найден", False, "не найден — экспорт не проверен")
+    else:
+        before = set(glob.glob(os.path.join(config.OUT_ROOT, "*.zip")))
+        # curves=False — классический путь (кривые — отдельный [20])
+        wkr = ExportWorker(win.current_card(), do_pdf=True, do_zip=True, curves=False)
+        res, lines = run_worker(wkr)
+        check("экспорт завершён", res["ok"], res["path"])
+        outdir = res["path"]
+        need = {"front.svg", "back.svg", "front.pdf", "back.pdf", "both_sides.pdf"}
+        have = set(os.listdir(outdir)) if os.path.isdir(outdir) else set()
+        check("файлы на месте", need <= have, str(sorted(need - have)))
+        if os.path.isdir(outdir):
+            svg_txt = open(os.path.join(outdir, "front.svg"), encoding="utf-8").read()
+            check("classic: SVG несёт живой текст", "<text" in svg_txt)
+        zips = set(glob.glob(os.path.join(config.OUT_ROOT, "*.zip"))) - before
+        if zips:
+            z = max(zips, key=os.path.getmtime)
+            names = set(zipfile.ZipFile(z).namelist())
+            check("ZIP содержит все файлы", need <= names, str(sorted(need - names)))
+        else:
+            check("ZIP создан", False, "новых zip в out/ не появилось")
+        check("проверка: оба QR декодированы", any("QR: OK" in l for l in lines),
+              "\n".join(lines[-10:]))
+        check("проверка: PDF векторные, с живым текстом",
+              any("front.pdf: OK" in l for l in lines)
+              and any("back.pdf: OK" in l for l in lines),
+              "\n".join(lines[-10:]))
+
+    print("[13] Превью «как в PDF» (адаптивный DPI + кнопка «Вектор»)")
+    if chrome:
+        prev = win._preview
+        prev.show_side("back")
+        win._preview_as_pdf()  # реальный код: DPI = точечная ширина холста
+        res, _lines = run_worker(win._worker)
+        check("рендер стороны: PNG готов",
+              res["ok"] and os.path.isfile(res["path"]), res["path"])
+        check("PNG прикован к стороне «back»",
+              prev._png is not None and prev._png_side == "back")
+        pm = QPixmap(res["path"])
+        check("чёткость: ширина PNG ≈ ширина экрана (DPI под размер холста)",
+              pm.width() >= 0.9 * prev.device_canvas_width(),
+              f"pm={pm.width()} device={prev.device_canvas_width()}")
+        shot(prev, "pdf_preview_sharp.png")
+        prev.show_side("front")
+        check("сменили сторону: PNG этой стороне не показывается",
+              prev._png_side != prev._side)
+        prev.show_side("back")
+        check("кнопка «Вектор» активна, пока PNG показан", prev._bvec.isEnabled())
+        prev._bvec.click()
+        check("«Вектор»: PNG сброшен, кнопка неактивна",
+              prev._png is None and not prev._bvec.isEnabled())
+
+    print("[15] Раскладка: снап (unit) + драг (E2E) + reset + round-trip")
+    # --- unit: apply_snaps (чистая функция, px) ---
+    fld = QRectF(0, 0, 96, 56)
+    nr, lines = apply_snaps(QRectF(45, 10, 4, 10), fld, [])
+    check("unit: центр в 1 px от центра поля (ближе кромки, 3 px) -> прилип",
+          abs(nr.center().x() - 48) < 0.001 and ("v", 48) in lines,
+          f"nr={nr} lines={lines}")
+    nr, lines = apply_snaps(QRectF(57, 10, 4, 10), fld, [])
+    check("unit: 11 px от центра -> свободно, линий нет",
+          nr == QRectF(57, 10, 4, 10) and lines == [], f"nr={nr} lines={lines}")
+    nr, lines = apply_snaps(QRectF(30, 22, 8, 4), fld, [])
+    check("unit: нижняя кромка (2 px) ближе, чем центр (4 px) -> прилип к ней",
+          nr.top() == 24 and nr.bottom() == 28 and ("h", 28) in lines,
+          f"nr={nr} lines={lines}")
+    nr, lines = apply_snaps(QRectF(21.5, 40, 8, 4), fld, [QRectF(20, 30, 10, 10)])
+    check("unit: левая кромка в 1.5 px от кромки соседа -> прилип",
+          nr.left() == 20 and ("v", 20) in lines, f"nr={nr} lines={lines}")
+
+    # --- E2E: мышь на реальном редакторе ---
+    prev = win._preview
+    prev.show_side("front")
+    prev._blayout.setChecked(True)
+    app.processEvents()
+    ed = prev._editor
+    fit, s = ed._fit()
+    check("редактор активен, масштаб px/мм > 0", fit.width() > 100 and s > 0,
+          f"fit={fit} s={s}")
+    shot(ed, "editor_front.png")
+    P, M, R = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+               QEvent.Type.MouseButtonRelease)
+
+    # (a) свободный ход: name +32 px — снапа нет, смещение = 32 px в мм
+    c0 = ed._rects_px()["name"].center()
+    ed.mousePressEvent(qme(P, c0))
+    ed.mouseMoveEvent(qme(M, c0 + QPointF(32, 0)))
+    check("E2E: свободный ход — линий снапа нет",
+          ed._drag is not None and ed._drag["lines"] == [],
+          f"lines={ed._drag and ed._drag['lines']}")
+    ed.mouseReleaseEvent(qme(R, c0 + QPointF(32, 0)))
+    lay = win.current_card().layout
+    check("E2E: смещение name ≈ 32 px в мм",
+          abs(lay["front"]["name"][0] - 32 / s) < 0.05 and lay["front"]["name"][1] == 0.0,
+          f"{lay['front']['name']} (ожидало ~{32 / s:.2f}, 0)")
+
+    # (b) снап к центру поля: title +3 px -> дотащили на место (автосброс)
+    win._content.set_layout_offset("front", "name", None)  # чистое состояние
+    c1 = ed._rects_px()["title"].center()
+    ed.mousePressEvent(qme(P, c1))
+    ed.mouseMoveEvent(qme(M, c1 + QPointF(3, 0)))
+    check("E2E: во время драга видна линия снапа (v)",
+          ed._drag is not None and any(k == "v" for k, _ in ed._drag["lines"]),
+          f"lines={ed._drag and ed._drag['lines']}")
+    shot(ed, "editor_drag_snap.png")
+    ed.mouseReleaseEvent(qme(R, c1 + QPointF(3, 0)))
+    check("E2E: дотащили на авто-место -> запись смещения удалена",
+          "title" not in win.current_card().layout.get("front", {}),
+          repr(win.current_card().layout))
+
+    # (c) снап к левой кромке соседа: title влево к левой кромке slogan
+    sl = classic.block_rects(win.current_card(), "front")["slogan"]["rect"][0]
+    c2 = ed._rects_px()["title"].center()
+    dist = (ed._rects_px()["title"].left() - fit.x()) / s - sl  # мм до кромки slogan
+    d_px = dist * s + 2  # на 2 px недотянуть -> снап дотянет
+    ed.mousePressEvent(qme(P, c2))
+    ed.mouseMoveEvent(qme(M, c2 + QPointF(-d_px, 0)))
+    check("E2E: линия снапа на левой кромке slogan",
+          ed._drag is not None
+          and any(k == "v" and abs(v - (fit.x() + sl * s)) < 0.5
+                  for k, v in ed._drag["lines"]),
+          f"lines={ed._drag and ed._drag['lines']}")
+    ed.mouseReleaseEvent(qme(R, c2 + QPointF(-d_px, 0)))
+    rr = classic.block_rects(win.current_card(), "front")
+    check("E2E: левые кромки title и slogan совпали",
+          abs(rr["title"]["rect"][0] - rr["slogan"]["rect"][0]) < 0.01,
+          f"title={rr['title']['rect'][0]} slogan={rr['slogan']['rect'][0]}")
+
+    # (d) снап к горизонтальному центру поля: name вверх
+    c3 = ed._rects_px()["name"].center()
+    d_mm = (c3.y() - fit.y()) / s - 28  # от центра блока до центра поля, мм
+    ed.mousePressEvent(qme(P, c3))
+    ed.mouseMoveEvent(qme(M, c3 + QPointF(0, -(d_mm * s + 1))))
+    check("E2E: линия снапа на гориз. центре поля",
+          ed._drag is not None
+          and any(k == "h" and abs(v - (fit.y() + 28 * s)) < 0.5
+                  for k, v in ed._drag["lines"]),
+          f"lines={ed._drag and ed._drag['lines']}")
+    ed.mouseReleaseEvent(qme(R, c3 + QPointF(0, -(d_mm * s + 1))))
+    rn = win.current_card().layout["front"]["name"]
+    check("E2E: center name на гориз. центре поля (dy ≈ -{:.2f})".format(d_mm),
+          abs(rn[1] + d_mm) < 0.05, f"dy={rn[1]} (ожидало ~{-d_mm:.2f})")
+
+    # (e) «Сбросить»
+    check("«Сбросить» активна, пока есть смещения", prev._breset.isEnabled())
+    prev._breset.click()
+    check("сброс: layout пуст, кнопка неактивна",
+          win.current_card().layout == {} and not prev._breset.isEnabled(),
+          repr(win.current_card().layout))
+
+    # (f) round-trip layout через JSON
+    win._content.set_layout_offset("front", "name", [1.25, -2.5])
+    pj2 = os.path.join(tmp, "proj_layout.json")
+    win.current_card().save(pj2)
+    c2 = cm.Card.load(pj2)
+    check("round-trip: layout пережил save/load",
+          c2.layout == {"front": {"name": [1.25, -2.5]}}, repr(c2.layout))
+    d = c2.to_dict()
+    d["layout"] = {"front": {"logo": [1, 2, 3], "x": "junk"}, "weird": 7,
+                   "back": {"phone": [0.5, -1]}}
+    check("мусорный layout в JSON: валидация отбросила",
+          cm.Card.from_dict(d).layout == {"back": {"phone": [0.5, -1]}})
+
+    prev.show_side("back")
+    app.processEvents()
+    shot(ed, "editor_back.png")
+    prev.show_side("front")
+    prev._blayout.setChecked(False)
+    win._content.reset_layout("front")
+
+    print("[16] QR-рама: стирание старого места при драге (regression)")
+    # --- контроль (детерминированная геометрия): QSvgRenderer при DPR 1.5
+    # расплёскивает AA-покрываемость QR-модулей ~1-2 device-px ЗА rect блока;
+    # точный fillRect(orig) их не закрывает, fillRect(orig±2) + clip — закрывает.
+    # (При DPR 1.0 гало нет — баг виден только на экранах с масштабированием.)
+    prev.show_side("back")
+    prev._blayout.setChecked(True)
+    app.processEvents()
+    ed = prev._editor
+    card = win.current_card()
+    bgc = QColor(card.palette.bg)
+    qmm = classic.block_rects(card, "back")["qr_ig"]["rect"]
+    DPR_T = 1.5
+    cf, cs = QRectF(6, 56.8333, 628, 366.3333), 628 / 96
+    W, H = int(628 + 12), int(366.3333 + 12)
+    pm = QPixmap(int(W * DPR_T), int(H * DPR_T))
+    pm.setDevicePixelRatio(DPR_T)
+    pp = QPainter(pm)
+    pp.setRenderHint(QPainter.RenderHint.Antialiasing)
+    QSvgRenderer(QByteArray(classic.build_back(card, guides=False)
+                            .encode("utf-8"))).render(pp, cf)
+    pp.end()
+    qr = QRectF(cf.x() + qmm[0] * cs, cf.y() + qmm[1] * cs, qmm[2] * cs,
+                qmm[3] * cs)  # logical; кольцо меряем в device px
+    qrd = QRectF(qr.x() * DPR_T, qr.y() * DPR_T, qr.width() * DPR_T,
+                 qr.height() * DPR_T)
+
+    def ring_nonbg(img, rect, off, tol=36):
+        """Пиксели, отличающиеся от фона карточки в кольце `off` px за rect."""
+        n = 0
+        for y in range(max(0, int(rect.top()) - off - 1),
+                       min(img.height(), int(rect.bottom()) + off + 2)):
+            for x in range(max(0, int(rect.left()) - off - 1),
+                           min(img.width(), int(rect.right()) + off + 2)):
+                if rect.contains(QPointF(x + 0.5, y + 0.5)):
+                    continue
+                c = img.pixelColor(x, y)
+                if (abs(c.red() - bgc.red()) + abs(c.green() - bgc.green())
+                        + abs(c.blue() - bgc.blue())) > tol:
+                    n += 1
+        return n
+
+    check("контроль: при DPR 1.5 растеризация даёт гало за rect (>20 px)",
+          ring_nonbg(pm.toImage(), qrd, 3) > 20, str(ring_nonbg(pm.toImage(), qrd, 3)))
+
+    pm_exact = pm.copy()
+    pp = QPainter(pm_exact); pp.fillRect(qr, bgc); pp.end()  # старый код
+    check("контроль: точный fillRect(orig) гало НЕ закрывает",
+          ring_nonbg(pm_exact.toImage(), qrd, 3) > 20,
+          str(ring_nonbg(pm_exact.toImage(), qrd, 3)))
+
+    pm_pad = pm.copy()
+    pp = QPainter(pm_pad)
+    pp.save(); pp.setClipRect(cf)
+    pp.fillRect(qr.adjusted(-2, -2, 2, 2), bgc); pp.restore(); pp.end()  # фикс
+    check("контроль: fillRect(orig±2) + clip -> кольцо чистое",
+          ring_nonbg(pm_pad.toImage(), qrd, 3) == 0,
+          str(ring_nonbg(pm_pad.toImage(), qrd, 3)))
+
+    # --- E2E: драг QR блоком — вокруг старой позиции после release чисто ---
+    old = QRectF(ed._rects_px()["qr_ig"])
+    c0 = old.center()
+    dvec = QPointF(-(old.width() + 15), -(old.height() + 15))  # новая позиция
+    ed.mousePressEvent(qme(P, c0))
+    ed.mouseMoveEvent(qme(M, c0 + dvec))
+    check("E2E: QR-драг активен", ed._drag is not None)
+    shot(ed, "editor_qr_drag.png")
+    ed.mouseReleaseEvent(qme(R, c0 + dvec))
+    app.processEvents()
+    res = ring_nonbg(ed.grab().toImage(), old, 3)
+    check("E2E: кольцо 3 px вокруг старой позиции QR — чистое", res <= 1,
+          f"{res} px")
+    off = win.current_card().layout.get("back", {}).get("qr_ig")
+    check("E2E: смещение QR закоммичено",
+          off is not None and off[0] < -10 and off[1] < -10, repr(off))
+    shot(ed, "editor_qr_moved.png")
+    win._content.set_layout_offset("back", "qr_ig", None)
+    app.processEvents()
+
+    print("[17] Стиль на блок: кегль/шрифт/B/I в SVG + textLength + JSON")
+
+    def _textel(svg, s):
+        m = re.search(r"<text[^>]*>" + re.escape(s) + r"</text>", svg)
+        return m.group(0) if m else ""
+
+    card = win.current_card()
+    check("префакт: стиль пуст", card.style == {}, repr(card.style))
+    front0 = classic.build_front(card, guides=False)
+    el = _textel(front0, card.front.name)
+    check("дефолт name: кегль 6, weight 500, без font-style",
+          'font-size="6"' in el and 'font-weight="500"' in el
+          and "font-style" not in el, el)
+
+    card.style = {
+        "name": {"size": 7.0, "bold": True},
+        "slogan": {"italic": True},
+        "services_left": {"size": 3.0},
+        "header": {"font": "Montserrat", "italic": True},
+    }
+    front = classic.build_front(card, guides=False)
+    back = classic.build_back(card, guides=False)
+    el = _textel(front, card.front.name)
+    check("name: кегль 7", 'font-size="7"' in el, el)
+    check("name: bold -> font-weight 700", 'font-weight="700"' in el, el)
+    check("name: textLength 31.5*7/6=36.75", 'textLength="36.75"' in el, el)
+    el = _textel(front, card.front.slogan)
+    check("slogan: italic -> font-style", 'font-style="italic"' in el, el)
+    check("slogan: weight по дефолту 400", 'font-weight="400"' in el, el)
+    el = _textel(back, card.back.services_left[0])
+    check("услуги: кегль 3", 'font-size="3"' in el, el)
+    check("услуги: семья Montserrat", 'font-family="Montserrat"' in el, el)
+    el = _textel(back, card.back.header)
+    check("header: семья Montserrat (из стиля)", 'font-family="Montserrat"' in el, el)
+    check("header: italic", 'font-style="italic"' in el, el)
+    # превью пересобрано со стилем (без ошибок сборки)
+    win.load_card(card)
+    app.processEvents()
+
+    # JSON: round-trip / старый формат / мусор
+    c2 = cm.Card.from_dict(card.to_dict())
+    check("JSON round-trip: style сохранён", c2.style == card.style, repr(c2.style))
+    d_old = dict(card.to_dict()); d_old.pop("style")
+    check("старый JSON без \"style\": {}", cm.Card.from_dict(d_old).style == {},
+          repr(cm.Card.from_dict(d_old).style))
+    d_junk = dict(card.to_dict())
+    d_junk["style"] = {"bogus": {"size": 2.0}, "name": {"size": 99.0, "font": "Arial"},
+                       "title": {"bold": "yes"}}
+    check("мусор: чужие id/кегли/семьи/bool отброшены",
+          cm.Card.from_dict(d_junk).style == {},
+          repr(cm.Card.from_dict(d_junk).style))
+    win.load_card(card)
+    app.processEvents()
+
+    print("[18] Офлайн: внешние ссылки в SVG/HTML отсутствуют, шрифты встроены")
+    sp0 = win.current_card().spec
+    f_cls = classic.build_front(win.current_card())
+    b_cls = classic.build_back(win.current_card())
+    f_cur = curves.build_front_curves(win.current_card())
+    html_pdf = pdf_export.wrap_html(f_cur, sp0.field_w, sp0.field_h)
+    for _name, _s in (("classic front", f_cls), ("classic back", b_cls),
+                      ("curves front", f_cur), ("HTML для PDF", html_pdf)):
+        _bad = [p for p in ("fonts.googleapis", "fonts.gstatic", "url('http",
+                            'url("http', "<link") if p in _s]
+        check(f"офлайн: {_name} — без внешних ссылок", not _bad, ", ".join(_bad))
+    _nqt = fonts.register_qt_fonts()
+    check("офлайн: вшитые TTF зарегистрированы в Qt (4 шт.)", _nqt >= 4, str(_nqt))
+
+    print("[19] Undo/redo раскладки (Ctrl+Z / Ctrl+Y) и undo «Сбросить»")
+    cp = win._content
+    # фокус вне текстовых полей — иначе Ctrl+Z идёт в undo текста (и это правильно)
+    win._preview._breset.setFocus()
+    app.processEvents()
+
+    def ctrl(key_):
+        for t in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            QApplication.sendEvent(win, QKeyEvent(t, key_, Qt.KeyboardModifier.ControlModifier))
+        app.processEvents()
+
+    check("префакт: история пуста", not cp.has_undo() and not cp.has_redo())
+    check("меню: «Отменить» неактивна", not win.a_undo.isEnabled())
+    cp.set_layout_offset("front", "name", [4.0, 0.0])
+    check("смещение: записано в layout",
+          cp.card().layout == {"front": {"name": [4.0, 0.0]}}, repr(cp.card().layout))
+    check("меню: «Отменить» активна",
+          win.a_undo.isEnabled() and not win.a_redo.isEnabled())
+    ctrl(Qt.Key.Key_Z)
+    check("Ctrl+Z: layout откатился", cp.card().layout == {}, repr(cp.card().layout))
+    _rf = win._preview._renderers.get("front")
+    check("Ctrl+Z: превью на месте (рендерер front валиден)",
+          _rf is not None and _rf.isValid())
+    check("меню: «Повторить» активна",
+          win.a_redo.isEnabled() and not win.a_undo.isEnabled())
+    ctrl(Qt.Key.Key_Y)
+    check("Ctrl+Y: смещение вернулось",
+          cp.card().layout == {"front": {"name": [4.0, 0.0]}}, repr(cp.card().layout))
+    cp.set_layout_offset("back", "bname", [3.0, 2.0])
+    win._preview.show_side("back")
+    win._preview._breset.click()
+    app.processEvents()
+    check("«Сбросить»: back очищен", not cp.card().layout.get("back"),
+          repr(cp.card().layout))
+    ctrl(Qt.Key.Key_Z)
+    check("Ctrl+Z после «Сбросить»: смещение восстановлено",
+          cp.card().layout.get("back") == {"bname": [3.0, 2.0]}, repr(cp.card().layout))
+    win.load_sample()  # история к последующим сценариям — чистая
+    app.processEvents()
+    check("load_sample: история очищена", not cp.has_undo() and not cp.has_redo())
+
+    print("[20] Кривые: экспорт SVG без <text>, PDF 0 шрифтов / 0 текста / 0 растров")
+    if not chrome:
+        check("Chrome найден", False, "не найден — кривые не проверены")
+    else:
+        wkr = ExportWorker(win.current_card(), do_pdf=True, do_zip=False, curves=True)
+        res, lines = run_worker(wkr)
+        check("кривые: экспорт завершён", res["ok"], res["path"])
+        outdir = res["path"]
+        if os.path.isdir(outdir):
+            fs = open(os.path.join(outdir, "front.svg"), encoding="utf-8").read()
+            bs = open(os.path.join(outdir, "back.svg"), encoding="utf-8").read()
+            check("кривые: в экспортных SVG нет <text>",
+                  "<text" not in fs and "<text" not in bs,
+                  f"front={fs.count('<text')} back={bs.count('<text')}")
+            check("кривые: без @font-face / вшитых шрифтов",
+                  "@font-face" not in fs and "data:font" not in fs
+                  and "@font-face" not in bs)
+            check("кривые: SVG — только path/rect/circle/line",
+                  set(re.findall(r"<(text|image|use)\b", fs + bs)) == set(),
+                  str(re.findall(r"<(text|image|use)\b", fs + bs)[:5]))
+            fpng = os.path.join(outdir, "_front_check.png")
+            verify.render_pdf_png(os.path.join(outdir, "front.pdf"), fpng, dpi=100)
+            ink = (np.abs(cv2.imread(fpng).astype(int)
+                   - np.array([230, 238, 244])).sum(axis=2) > 60).mean()
+            check("кривые: контент нарисован (покрываемость чернил > 2%)",
+                  ink > 0.02, f"{ink:.3f}")
+        audit_lines = [l for l in lines if ".pdf:" in l]
+        check("кривые: front.pdf OK (шрифты=0, текст=0)",
+              any("front.pdf: OK" in l and "шрифты=0" in l and "текст=0" in l
+                  for l in audit_lines), "\n".join(audit_lines))
+        check("кривые: back.pdf OK",
+              any("back.pdf: OK" in l and "шрифты=0" in l and "текст=0" in l
+                  for l in audit_lines), "\n".join(audit_lines))
+        check("кривые: both.pdf OK (2 стр.)",
+              any("both.pdf: OK" in l and "стр=2" in l for l in audit_lines),
+              "\n".join(audit_lines))
+        check("кривые: QR декодируются", any("QR: OK" in l for l in lines),
+              "\n".join(lines[-6:]))
+
+    print("[21] i18n: 9 языков, смена языка, RTL, сохранение state")
+    ru_keys = set(i18n._STR["ru"])
+    check("полнота ключей: 9 локалей = ru",
+          len(ru_keys) == 97 and all(set(d) == ru_keys for d in i18n._STR.values()),
+          str({c: len(d) for c, d in i18n._STR.items()}))
+    check("ru по умолчанию", i18n.current() == "ru")
+    check("ru: кнопка «Открыть макет из картинки» в 2 строки",
+          win._image.b_open.text().count("\n") == 1, repr(win._image.b_open.text()))
+
+    def lang_idx(code):
+        return next(i for i, (c, _n) in enumerate(i18n.LANGS) if c == code)
+
+    win.cb_lang.setCurrentIndex(lang_idx("en"))
+    app.processEvents()
+    check("en: язык сменился", i18n.current() == "en")
+    check("en: вкладка", win._tabs.tabText(0) == "Source", win._tabs.tabText(0))
+    check("en: меню", win._m_file.title() == "File", win._m_file.title())
+    check("en: кнопка исходника",
+          win._image.b_open.text() == "Open layout\nfrom image",
+          repr(win._image.b_open.text()))
+    check("en: группа «Стиль текста»", win._content.g_st.title() == "Text style",
+          win._content.g_st.title())
+    check("заголовок окна = бренд (не переводится)",
+          win.windowTitle() == "Vector Business Cards", win.windowTitle())
+
+    # state не сбрасывается retranslate: режимная кнопка и слот-комбо
+    win._image.b_pipe.setChecked(True)
+    win._image.c_slot.setCurrentIndex(2)
+
+    win.cb_lang.setCurrentIndex(lang_idx("ar"))
+    app.processEvents()
+    check("ar: RTL-направление",
+          win.layoutDirection() == Qt.LayoutDirection.RightToLeft)
+    check("ar: вкладка на арабском",
+          win._tabs.tabText(0) == "المصدر", win._tabs.tabText(0))
+
+    win.cb_lang.setCurrentIndex(0)  # обратно в ru
+    app.processEvents()
+    check("ru: обратно LTR",
+          win.layoutDirection() == Qt.LayoutDirection.LeftToRight)
+
+    for code, tab0 in (("zh", "原始图"), ("ja", "元画像"), ("ko", "원본")):
+        win.cb_lang.setCurrentIndex(lang_idx(code))
+        app.processEvents()
+        check(f"{code}: вкладка «{tab0}» на родном языке",
+              win._tabs.tabText(0) == tab0, win._tabs.tabText(0))
+    win.cb_lang.setCurrentIndex(0)  # ru — для последующих сценариев
+    app.processEvents()
+
+    check("state: пипетка остаётся активной после смен языка",
+          win._image.b_pipe.isChecked())
+    check("state: слот-комбо (currentData)",
+          win._image.c_slot.currentData() == "name",
+          repr(win._image.c_slot.currentData()))
+
+    win.close()
+    print()
+    if FAILS:
+        print(f"== gui_tests: FAIL ({len(FAILS)}): {', '.join(FAILS)} ==")
+        return 1
+    print("== gui_tests: PASS — все сценарии зелёные ==")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

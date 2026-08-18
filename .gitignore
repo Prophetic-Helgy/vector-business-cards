@@ -1,0 +1,14 @@
+# артефакты сборки и работы
+build/
+dist/
+out/
+*.log
+build_log.txt
+
+# python
+__pycache__/
+*.pyc
+
+# dev
+.codegraph/
+test_shots/

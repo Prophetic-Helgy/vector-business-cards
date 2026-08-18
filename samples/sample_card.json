@@ -1,0 +1,53 @@
+{
+  "spec": {
+    "trim_w": 90,
+    "trim_h": 50,
+    "bleed": 3,
+    "corner_r": 3,
+    "serif": "'Playfair Display', Georgia, 'Times New Roman', serif",
+    "sans": "'Montserrat', 'Helvetica Neue', Arial, sans-serif"
+  },
+  "palette": {
+    "bg": "#F4EEE6",
+    "accent": "#B98A6E",
+    "name": "#6E4A3A",
+    "ink": "#3A322C",
+    "qr": "#A8704E"
+  },
+  "front": {
+    "logo_w": 200,
+    "logo_h": 200,
+    "name": "Твоё имя",
+    "title": "Твоя должность: специалист по уходу",
+    "slogan": "ТВОЙ СЛОГАН: ДВА-ТРИ СЛОВА О ВАШЕМ СЕРВИСЕ"
+  },
+  "back": {
+    "header": "ТВОЙ ЗАГОЛОВОК: СФЕРА УСЛУГ ИСПОЛНИТЕЛЯ",
+    "services_left": [
+      "Услуга 1",
+      "Услуга 2",
+      "Услуга 3",
+      "Услуга 4",
+      "Услуга 5",
+      "Услуга 6",
+      "Услуга 7",
+      "Услуга 8"
+    ],
+    "services_right": [
+      "Услуга 9",
+      "Услуга 10",
+      "Услуга 11",
+      "Услуга 12",
+      "Услуга 13",
+      "Услуга 14",
+      "Услуга 15",
+      "Услуга 16",
+      "Услуга 17"
+    ],
+    "role": "ТВОЯ РОЛЬ",
+    "name": "Твоё имя",
+    "phone": "Твой телефон",
+    "qr_ig": "stub:instagram",
+    "qr_tg": "stub:telegram"
+  }
+}
