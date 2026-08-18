@@ -104,24 +104,29 @@ python gui_tests.py        # offscreen GUI-сценарии: форма, пре�
 build_exe.bat
 ```
 
-Собирает **оба варианта** и портативный ZIP (PyInstaller ставится один раз:
-`pip install pyinstaller`). Вручную:
-`python -m PyInstaller --noconfirm --clean vizitka.spec` (onedir) и
-`python -m PyInstaller --noconfirm --clean vizitka_onefile.spec` (onefile).
+Собирает onedir-папку (основа обоих вариантов) и портативный ZIP
+(PyInstaller ставится один раз: `pip install pyinstaller`); onefile-вариант —
+`python -m PyInstaller --noconfirm --clean vizitka_onefile.spec`.
 
-## Дистрибутив — два варианта, установка не требуется
+**Установщик** собирается отдельно (нужен Inno Setup 7,
+`https://jrsoftware.org/isdl.php`):
+
+```bash
+build_setup.bat
+```
+
+## Дистрибутив — два варианта
 
 Готовые сборки для Windows 10/11 x64 — в
 [GitHub Release v1.1](https://github.com/Prophetic-Helgy/vector-business-cards/releases/tag/v1.1):
 
-| Вариант | Что это | Плюс | Минус |
-|---|---|---|---|
-| **Портативный ZIP** (рекомендуется) | `VectorBusinessCards-1.1-portable.zip` — папка `VectorBusinessCards/` (exe + `_internal/`: шрифты, примеры, лого) | Мгновенный запуск, меньше ложных срабатываний антивируса | Это папка, а не один файл |
-| **Единый exe** | `VectorBusinessCards-1.1-onefile.exe` — один самодостаточный файл | Один файл — скачал и запустил | Первый запуск медленнее (распаковка во временный каталог), выше шанс ложных срабатываний антивируса |
+| Вариант | Что это | Как пользоваться |
+|---|---|---|
+| **Установщик** («обычный») | `VectorBusinessCards-1.1-setup.exe` — классический установщик: программа ставится на ПК, пункты в меню «Пуск», ярлык на рабочем столе, деинсталлятор | Запустить setup.exe → «Далее» (2–3 клика) |
+| **Портативный ZIP** («портативный») | `VectorBusinessCards-1.1-portable.zip` — папка `VectorBusinessCards/` (exe + `_internal/`: шрифты, примеры, лого) | Распаковать в любую папку и запустить `VectorBusinessCards.exe` — без установки |
 
-Оба варианта работают одинаково: распаковать (если ZIP) в любую папку и
-запустить `VectorBusinessCards.exe` — без установки, Python не нужен.
-Каталог результатов создаётся рядом с exe: `out/`.
+В обоих вариантах Python не нужен; каталог результатов создаётся рядом с
+запущенным exe: `out/`.
 
 Требования целевой машины:
 - Windows 10/11 x64;
@@ -153,7 +158,10 @@ fonts/                 # 4 переменных TTF + OFL.txt (вшиваютс�
 лого.jpg               # лого приложения: иконка окна (тайтл-бар + панель задач)
 vizitka.spec           # PyInstaller (onedir): dist/VectorBusinessCards/ (портативный)
 vizitka_onefile.spec   # PyInstaller (onefile): dist/VectorBusinessCards.exe (единый файл)
-build_exe.bat          # сборка обоих вариантов + dist\VectorBusinessCards-1.1-portable.zip
+build_exe.bat          # сборка onedir + onefile + dist\VectorBusinessCards-1.1-portable.zip
+logo.ico               # иконка приложения для установщика (из лого.jpg)
+installer.iss          # сценарий Inno Setup: dist\VectorBusinessCards-1.1-setup.exe
+build_setup.bat        # сборка установщика (нужен Inno Setup 7)
 samples/               # placeholder_logo.svg + sample_card.json (обезличенный пример)
 out/                   # результат (рядом с exe в frozen-режиме)
 ```
