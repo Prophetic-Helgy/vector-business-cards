@@ -104,16 +104,24 @@ python gui_tests.py        # offscreen GUI-сценарии: форма, пре�
 build_exe.bat
 ```
 
-(вручную: `python -m PyInstaller --noconfirm --clean vizitka.spec`;
-PyInstaller ставится один раз: `pip install pyinstaller`).
+Собирает **оба варианта** и портативный ZIP (PyInstaller ставится один раз:
+`pip install pyinstaller`). Вручную:
+`python -m PyInstaller --noconfirm --clean vizitka.spec` (onedir) и
+`python -m PyInstaller --noconfirm --clean vizitka_onefile.spec` (onefile).
 
-## Дистрибутив
+## Дистрибутив — два варианта, установка не требуется
 
-Результат сборки — каталог `dist/VectorBusinessCards/` (режим onedir):
-`VectorBusinessCards.exe` + `_internal/` (встроенные шрифты, примеры, лого).
-**Дистрибутив = скопировать целиком этот каталог** (архивом/флешкой)
-на другую машину — Python не нужен.
-Каталог результатов создаётся рядом с exe: `dist/VectorBusinessCards/out/`.
+Готовые сборки для Windows 10/11 x64 — в
+[GitHub Release v1.1](https://github.com/Prophetic-Helgy/vector-business-cards/releases/tag/v1.1):
+
+| Вариант | Что это | Плюс | Минус |
+|---|---|---|---|
+| **Портативный ZIP** (рекомендуется) | `VectorBusinessCards-1.1-portable.zip` — папка `VectorBusinessCards/` (exe + `_internal/`: шрифты, примеры, лого) | Мгновенный запуск, меньше ложных срабатываний антивируса | Это папка, а не один файл |
+| **Единый exe** | `VectorBusinessCards-1.1-onefile.exe` — один самодостаточный файл | Один файл — скачал и запустил | Первый запуск медленнее (распаковка во временный каталог), выше шанс ложных срабатываний антивируса |
+
+Оба варианта работают одинаково: распаковать (если ZIP) в любую папку и
+запустить `VectorBusinessCards.exe` — без установки, Python не нужен.
+Каталог результатов создаётся рядом с exe: `out/`.
 
 Требования целевой машины:
 - Windows 10/11 x64;
@@ -143,8 +151,9 @@ gui/                   # PyQt6: app, image_pane, content_pane, preview_pane,
                        # layout_editor (драг блоков со снапом), export_worker
 fonts/                 # 4 переменных TTF + OFL.txt (вшиваются в бандл)
 лого.jpg               # лого приложения: иконка окна (тайтл-бар + панель задач)
-vizitka.spec           # PyInstaller (onedir): dist/VectorBusinessCards/
-build_exe.bat          # сборка dist/VectorBusinessCards/VectorBusinessCards.exe
+vizitka.spec           # PyInstaller (onedir): dist/VectorBusinessCards/ (портативный)
+vizitka_onefile.spec   # PyInstaller (onefile): dist/VectorBusinessCards.exe (единый файл)
+build_exe.bat          # сборка обоих вариантов + dist\VectorBusinessCards-1.1-portable.zip
 samples/               # placeholder_logo.svg + sample_card.json (обезличенный пример)
 out/                   # результат (рядом с exe в frozen-режиме)
 ```
