@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Offscreen-скриншоты для кампании: окно (ru и en, с комбо языка) +
+"""Offscreen-скриншоты для кампании: окно (ru, en, тёмная тема) +
 front/back обезличенного примера (QSvgRenderer, офлайн)."""
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -37,6 +37,12 @@ win.cb_lang.setCurrentIndex(en_idx)
 app.processEvents()
 grab("app_window_en.png")
 win.cb_lang.setCurrentIndex(0)
+app.processEvents()
+# Тёмная тема: окно в тёмном стиле (язык — ru), потом обратно в светлый.
+win.b_theme.click()
+app.processEvents()
+grab("app_window_dark.png")
+win.b_theme.click()
 app.processEvents()
 
 card = win._content.card()

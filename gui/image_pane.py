@@ -156,9 +156,17 @@ class ImagePane(QWidget):
             self._load_image(path)
 
     def _load_image(self, path):
-        img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        # cv2.imread не читает пути с кириллицей на Windows (fopen внутри OpenCV)
+        # — «макет из папки Скриншоты» молча ронялся. Читаем байты через
+        # np.fromfile (юникод-безопасно) и декодируем в памяти.
+        try:
+            data = np.fromfile(path, dtype=np.uint8)
+            img = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
+        except OSError:
+            img = None
         if img is None:
-            QMessageBox.warning(self, i18n.tr("dlg.error"), i18n.tr("img.open_fail"))
+            QMessageBox.warning(self, i18n.tr("dlg.error"),
+                                i18n.tr("img.open_fail", path=path))
             return
         if img.dtype != np.uint8:  # 16-битные и прочие источники -> 8 бит
             img = cv2.convertScaleAbs(img)

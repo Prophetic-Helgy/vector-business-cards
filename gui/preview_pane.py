@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import (QHBoxLayout, QPushButton, QButtonGroup,
                              QStackedWidget, QVBoxLayout, QWidget)
 
 import i18n
+from gui import theme
 from gui.layout_editor import LayoutEditor
 from templates import classic
 
@@ -24,7 +25,7 @@ class _Canvas(QWidget):
     def __init__(self, pane):
         super().__init__()
         self.pane = pane
-        self.setStyleSheet("background:#e9e6e1; border:1px solid #ccc;")
+        self.setStyleSheet(theme.CANVAS_LIGHT)
         self.setMinimumHeight(300)
 
     def paintEvent(self, e):
@@ -115,6 +116,14 @@ class PreviewPane(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addLayout(bar)
         lay.addWidget(self._stack, 1)
+
+    def set_theme(self, dark):
+        """Холсты (превью + редактор) в светлом/тёмном фоне; сама карта — нет."""
+        st = theme.CANVAS_DARK if dark else theme.CANVAS_LIGHT
+        self._canvas.setStyleSheet(st)
+        self._editor.setStyleSheet(st)
+        self._canvas.update()
+        self._editor.update()
 
     # --- i18n ---
     def retranslate(self):

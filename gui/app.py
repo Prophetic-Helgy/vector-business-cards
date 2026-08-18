@@ -17,6 +17,7 @@ import config
 import i18n
 from core import card_model, fonts
 from templates import classic
+from gui import theme
 from gui.image_pane import ImagePane
 from gui.content_pane import ContentPane
 from gui.preview_pane import PreviewPane
@@ -102,13 +103,29 @@ class MainApp(QMainWindow):
     def _build_menu(self):
         bar = self.menuBar()
         self._set_logo(bar)
-        # Выбор языка — правый верхний угол, имена на собственных языках.
+        # Тема и язык — правый верхний угол. Порядок чтения: сначала
+        # переключатель, потом языки (в RTL Qt зеркалит HBox, порядок
+        # сохраняется).
+        corner = QWidget()
+        cl = QHBoxLayout(corner)
+        cl.setContentsMargins(6, 0, 6, 0)
+        cl.setSpacing(6)
+        self.b_theme = QPushButton()
+        self.b_theme.setCheckable(True)
+        self.b_theme.setFixedWidth(30)
+        self.b_theme.setIcon(theme.toggle_icon(False))  # луна: на тёмную
+        self.b_theme.setToolTip(i18n.tr("th.to_dark"))
+        self.b_theme.toggled.connect(self._on_theme)
         self.cb_lang = QComboBox()
         for code, native in i18n.LANGS:
             self.cb_lang.addItem(native, code)
         self.cb_lang.setCurrentIndex(0)  # LANGS[0] = ru — язык по умолчанию
         self.cb_lang.currentIndexChanged.connect(self._on_lang)
-        bar.setCornerWidget(self.cb_lang, Qt.Corner.TopRightCorner)
+        # «Плашка языков» на 20% шире: запас под длинные родные имена.
+        self.cb_lang.setMinimumWidth(int(self.cb_lang.sizeHint().width() * 1.2))
+        cl.addWidget(self.b_theme)
+        cl.addWidget(self.cb_lang)
+        bar.setCornerWidget(corner, Qt.Corner.TopRightCorner)
         self._m_file = bar.addMenu(i18n.tr("menu.file"))
         self.a_open = QAction(i18n.tr("m.open"), self)
         self.a_open.setShortcut("Ctrl+O")
@@ -133,6 +150,18 @@ class MainApp(QMainWindow):
         self._m_edit.addAction(self.a_undo)
         self._m_edit.addAction(self.a_redo)
         self._sync_undo_redo()
+
+    # --- тема ---
+    def _on_theme(self, dark):
+        """Переключатель светлый/тёмный: QSS приложения + холсты превью.
+        Как и язык, не персистится (сессия, по умолчанию светлая).
+        Иконка кнопки = режим, НА КОТОРЫЙ переключаешь: луна / солнце."""
+        QApplication.instance().setStyleSheet(
+            theme.DARK_QSS if dark else theme.LIGHT_QSS)
+        self._preview.set_theme(dark)
+        self.b_theme.setIcon(theme.toggle_icon(dark))
+        self.b_theme.setToolTip(
+            i18n.tr("th.to_light" if dark else "th.to_dark"))
 
     # --- i18n ---
     def _on_lang(self, idx):
@@ -160,6 +189,9 @@ class MainApp(QMainWindow):
         self.a_sample.setText(i18n.tr("m.sample"))
         self.a_undo.setText(i18n.tr("m.undo"))
         self.a_redo.setText(i18n.tr("m.redo"))
+        self.b_theme.setToolTip(
+            i18n.tr("th.to_light" if self.b_theme.isChecked()
+                    else "th.to_dark"))
         self.cb_pdf.setText(i18n.tr("ex.pdf"))
         self.cb_zip.setText(i18n.tr("ex.zip"))
         self.b_export.setText(i18n.tr("ex.export"))

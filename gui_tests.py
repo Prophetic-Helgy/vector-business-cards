@@ -190,6 +190,21 @@ def main():
           win._image._img is not None and win._image._img.dtype == np.uint8,
           str(getattr(win._image._img, "dtype", None)))
 
+    # Regression: cv2.imread не читает кириллические пути на Windows
+    # (типично: «Скриншоты/макет.jpg») — «содержимое не подгрузилось».
+    cyr_dir = os.path.join(tmp, "макет_из_картинки")
+    os.makedirs(cyr_dir, exist_ok=True)
+    p7 = os.path.join(cyr_dir, "визитка.png")
+    _ok, buf = cv2.imencode(".png", np.full((60, 80, 3), 100, np.uint8))
+    open(p7, "wb").write(buf.tobytes())  # imwrite на кириллице тоже не пишет
+    win._image._load_image(p7)
+    check("кириллический путь: изображение подгрузилось",
+          win._image._img is not None and win._image._img.shape == (60, 80, 3),
+          str(getattr(win._image._img, "shape", None)))
+    check("кириллический путь: имя файла в статусе",
+          "визитка.png" in win._image._status.text(),
+          win._image._status.text())
+
     print("[7] Трассировка логотипа")
     src = np.full((200, 300, 3), 240, np.uint8)
     src[40:160, 60:240] = 50     # тёмный прямоугольник («чернило»)
@@ -685,7 +700,7 @@ def main():
     print("[21] i18n: 9 языков, смена языка, RTL, сохранение state")
     ru_keys = set(i18n._STR["ru"])
     check("полнота ключей: 9 локалей = ru",
-          len(ru_keys) == 97 and all(set(d) == ru_keys for d in i18n._STR.values()),
+          len(ru_keys) == 99 and all(set(d) == ru_keys for d in i18n._STR.values()),
           str({c: len(d) for c, d in i18n._STR.items()}))
     check("ru по умолчанию", i18n.current() == "ru")
     check("ru: кнопка «Открыть макет из картинки» в 2 строки",
@@ -736,6 +751,34 @@ def main():
     check("state: слот-комбо (currentData)",
           win._image.c_slot.currentData() == "name",
           repr(win._image.c_slot.currentData()))
+
+    print("[22] Тема: переключатель светлый/тёмный, ширина комбо языков")
+    def _probe():
+        """Красный канал иконки в точке (7,10): луна — тёмная (<100),
+        солнце — светлая (>200). cacheKey не подходит: он уникален
+        на объект, а не на содержимое пикмапа."""
+        img = win.b_theme.icon().pixmap(20, 20).toImage()
+        d = img.devicePixelRatioF() or 1.0
+        return img.pixelColor(int(7 * d), int(10 * d)).red()
+    check("переключатель: checkable, по умолчанию светлый, иконка — луна",
+          win.b_theme.isCheckable() and not win.b_theme.isChecked()
+          and win.b_theme.icon() is not None and _probe() < 100)
+    check("светлый: QSS приложения пуст", app.styleSheet() == "")
+    hint = win.cb_lang.sizeHint().width()
+    check("комбо языков: мин. ширина = 120% от sizeHint",
+          abs(win.cb_lang.minimumWidth() - int(hint * 1.2)) <= 1,
+          f"min={win.cb_lang.minimumWidth()} hint={hint}")
+    win.b_theme.click()
+    app.processEvents()
+    check("тёмный: QSS применён", len(app.styleSheet()) > 100)
+    check("тёмный: холст превью с тёмным фоном",
+          "#2A2D31" in win._preview._canvas.styleSheet(),
+          win._preview._canvas.styleSheet())
+    check("тёмный: иконка переключателя — солнце", _probe() > 200)
+    win.b_theme.click()
+    app.processEvents()
+    check("обратно в светлый: QSS сброшен, иконка — луна",
+          app.styleSheet() == "" and _probe() < 100)
 
     win.close()
     print()

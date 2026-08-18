@@ -15,6 +15,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtSvg import QSvgRenderer
 from PyQt6.QtWidgets import QWidget
 
+from gui import theme
 from templates import classic
 
 # X: линии блока {лево, центр, право} ↔ центр поля + левые кромки соседей
@@ -68,7 +69,7 @@ class LayoutEditor(QWidget):
     def __init__(self, pane):
         super().__init__()
         self.pane = pane
-        self.setStyleSheet("background:#e9e6e1; border:1px solid #ccc;")
+        self.setStyleSheet(theme.CANVAS_LIGHT)
         self.setMinimumHeight(300)
         self._drag = None  # {"bid", "press": QPointF, "orig": QRectF, "cand": QRectF, "lines": [...]}
 
