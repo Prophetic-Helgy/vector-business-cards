@@ -43,9 +43,10 @@ def decode_qr_regions(pdf_path, regions, dpi=600, margin_mm=2.5):
     return out
 
 
-def audit_pdf(pdf_path, expect_w_mm=None, expect_h_mm=None):
+def audit_pdf(pdf_path, expect_w_mm=None, expect_h_mm=None, bg_raster=False):
     """Аудит PDF: кол-во страниц, растровые объекты, шрифты, живой текст, размер.
 
+    bg_raster=True — допустим один растр на страницу (фон-текстура с фото).
     Возвращает dict с фактами + флаги ok_size / ok_vector / ok_text.
     """
     res = {"pages": 0, "raster": 0, "fonts": set(), "text_chars": 0, "page_pt": []}
@@ -66,11 +67,11 @@ def audit_pdf(pdf_path, expect_w_mm=None, expect_h_mm=None):
         ok_size = (abs(w_pt / MM - expect_w_mm) < 0.6
                    and abs(h_pt / MM - expect_h_mm) < 0.6)
     res["ok_size"] = ok_size
-    res["ok_vector"] = res["raster"] == 0
+    raster_ok = res["raster"] <= res["pages"] if bg_raster else res["raster"] == 0
+    res["ok_vector"] = raster_ok
     res["ok_text"] = res["text_chars"] > 0
     # «в кривые»: ноль растров, ноль встроенных шрифтов, ноль живого текста
-    res["ok_curves"] = (res["raster"] == 0 and not res["fonts"]
-                        and res["text_chars"] == 0)
+    res["ok_curves"] = (raster_ok and not res["fonts"] and res["text_chars"] == 0)
     return res
 
 

@@ -98,6 +98,55 @@ def qme(t, pos):
                        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
 
 
+def build_photo():
+    """Синтетическое фото 2 карточек 960x560 (10 px/мм) на сером фоне.
+
+    Front (светлая): URBAN DESIGN / INTERIOR DESIGNER / PREMIUM PROJECTS.
+    Back (тёмная): JANE WATTS / MANAGER / +123 456789 / 123 Gemini City Street /
+    youremail@email.com / www.yourwebsite.com + 2 реальных QR (segno) IG/TG.
+    BGR numpy, как из cv2."""
+    from PIL import Image, ImageDraw, ImageFont
+    import segno
+
+    def _font(px):
+        return ImageFont.truetype(
+            os.path.join(config.FONTS_DIR, "Montserrat[wght].ttf"), px)
+
+    def _qr(url, px=100, quiet=2):
+        qr = segno.make(url)
+        n = len(qr.matrix)
+        s = max(2, px // n)
+        size, q = n * s, quiet * s
+        img = np.full((size + 2 * q, size + 2 * q, 3), 255, np.uint8)
+        dark = np.kron(np.array(qr.matrix, dtype=bool), np.ones((s, s), dtype=bool))
+        img[q:q + size, q:q + size][dark] = (20, 20, 20)
+        return img
+
+    canvas = Image.new("RGB", (2220, 760), (120, 120, 120))
+    d = ImageDraw.Draw(canvas)
+    d.rectangle([100, 100, 1060, 660], fill=(244, 238, 230))   # front
+    d.rectangle([1160, 100, 2120, 660], fill=(20, 20, 26))     # back
+    d.text((580, 280), "URBAN DESIGN", font=_font(52), fill=(58, 50, 44), anchor="mm")
+    d.text((580, 360), "INTERIOR DESIGNER", font=_font(30), fill=(58, 50, 44), anchor="mm")
+    d.text((580, 420), "PREMIUM PROJECTS", font=_font(24), fill=(58, 50, 44), anchor="mm")
+    d.text((1410, 300), "JANE WATTS", font=_font(45), fill=(240, 237, 232), anchor="mm")
+    d.text((1340, 360), "MANAGER", font=_font(24), fill=(240, 237, 232), anchor="mm")
+    d.text((1310, 430), "+123 456789", font=_font(24), fill=(240, 237, 232), anchor="mm")
+    d.text((1360, 470), "123 Gemini City Street", font=_font(22),
+           fill=(240, 237, 232), anchor="mm")
+    d.text((1380, 510), "youremail@email.com", font=_font(22),
+           fill=(240, 237, 232), anchor="mm")
+    d.text((1400, 550), "www.yourwebsite.com", font=_font(20),
+           fill=(240, 237, 232), anchor="mm")
+    arr = cv2.cvtColor(np.array(canvas), cv2.COLOR_RGB2BGR)
+    for url, cx, cy in (("https://instagram.com/yourusername", 1860, 400),
+                        ("https://t.me/yourusername", 1980, 520)):
+        qr = _qr(url)
+        y0, x0 = cy - qr.shape[0] // 2, cx - qr.shape[1] // 2
+        arr[y0:y0 + qr.shape[0], x0:x0 + qr.shape[1]] = qr
+    return arr
+
+
 def run_worker(worker, timeout_ms=180000):
     """Прогоняет ExportWorker в событийном цикле до done (или таймаут)."""
     res = {"ok": False, "kind": "", "path": ""}
@@ -107,7 +156,8 @@ def run_worker(worker, timeout_ms=180000):
     loop = QEventLoop()
     worker.done.connect(loop.quit)
     QTimer.singleShot(timeout_ms, loop.quit)
-    worker.start()
+    if not worker.isRunning():  # _recognize() уже стартует воркер — без double-start
+        worker.start()
     loop.exec()
     worker.wait(10000)
     return res, lines
@@ -269,8 +319,8 @@ def main():
     check("e_serif/e_sans убраны из формы",
           not hasattr(cp, "e_serif") and not hasattr(cp, "e_sans"))
     want = {"name", "title", "slogan", "header", "services_left",
-            "services_right", "role", "bname", "phone"}
-    check("9 строк стиля (все текстовые блоки)", set(cp._st_size) == want,
+            "services_right", "role", "bname", "phone", "email", "address"}
+    check("11 строк стиля (все текстовые блоки)", set(cp._st_size) == want,
           str(sorted(cp._st_size)))
     check("спинбоксы: 1.0–12.0 мм, шаг 0.05",
           all(abs(s.minimum() - 1.0) < 1e-9 and abs(s.maximum() - 12.0) < 1e-9
@@ -700,7 +750,7 @@ def main():
     print("[21] i18n: 9 языков, смена языка, RTL, сохранение state")
     ru_keys = set(i18n._STR["ru"])
     check("полнота ключей: 9 локалей = ru",
-          len(ru_keys) == 99 and all(set(d) == ru_keys for d in i18n._STR.values()),
+          len(ru_keys) == 117 and all(set(d) == ru_keys for d in i18n._STR.values()),
           str({c: len(d) for c, d in i18n._STR.items()}))
     check("ru по умолчанию", i18n.current() == "ru")
     check("ru: кнопка «Открыть макет из картинки» в 2 строки",
@@ -779,6 +829,236 @@ def main():
     app.processEvents()
     check("обратно в светлый: QSS сброшен, иконка — луна",
           app.styleSheet() == "" and _probe() < 100)
+
+    print("[23] Распознавание: core на синтетике (2 карточки) + GUI-путь (рамка)")
+    from core import card_parse as cp
+    tess = config.find_tesseract()
+    check("tesseract найден (бандл/PATH)", bool(tess), str(tess))
+    if tess:
+        img2 = build_photo()
+        quads2 = cp.detect_card_rects(img2)
+        check("detect_card_rects: 2 квада", len(quads2) == 2, str(len(quads2)))
+        card2, rep2 = cp.parse_card(img2, quads=quads2, tesseract=tess,
+                                    log=lambda m: None)
+        check("sides = [front, back]", rep2["sides"] == ["front", "back"],
+              str(rep2["sides"]))
+        fn = card2.front.name.upper()
+        check("front.name URBAN DESIGN", "URBAN" in fn and "DESIGN" in fn,
+              card2.front.name)
+        check("front.title INTERIOR", "INTERIOR" in card2.front.title.upper(),
+              card2.front.title)
+        check("front.slogan PREMIUM", "PREMIUM" in card2.front.slogan.upper(),
+              card2.front.slogan)
+        check("back.name JANE", "JANE" in card2.back.name.upper(), card2.back.name)
+        check("back.role MANAGER", "MANAGER" in card2.back.role.upper(),
+              card2.back.role)
+        check("back.phone 123456789",
+              "123456789" in re.sub(r"\D", "", card2.back.phone), card2.back.phone)
+        check("back.email", "@" in card2.back.email and len(card2.back.email) >= 10,
+              card2.back.email)
+        check("back.address Gemini", "gemini" in card2.back.address.lower(),
+              card2.back.address)
+        check("qr_ig декод", card2.back.qr_ig == "https://instagram.com/yourusername",
+              card2.back.qr_ig)
+        check("qr_tg декод", card2.back.qr_tg == "https://t.me/yourusername",
+              card2.back.qr_tg)
+        check("сайт в unplaced", any("yourwebsite" in u for u in rep2["unplaced"]),
+              str(rep2["unplaced"]))
+        check("front.bg_image пустой (плоский фон)", card2.front.bg_image == "",
+              str(len(card2.front.bg_image)))
+        check("back.bg_image пустой (плоский фон)", card2.back.bg_image == "",
+              str(len(card2.back.bg_image)))
+        # review-фикс: имя с оборота — бид "bname" в шаблоне; общая запись
+        # "name" затирает кегль лицевой (52 px > 45 px у синтетики)
+        check("стиль: name(лицо) > bname(оборот), без коллизии",
+              card2.style.get("name", {}).get("size", 0)
+              > card2.style.get("bname", {}).get("size", 0),
+              repr(card2.style))
+        bg = tuple(int(card2.palette.bg[i:i + 2], 16) for i in (1, 3, 5))
+        check("palette.bg ~ фон front (Δ<=24/канал)",
+              all(abs(a - b) <= 24 for a, b in zip(bg, (244, 238, 230))),
+              card2.palette.bg)
+        offs2 = [o for s in card2.layout.values() for o in s.values()]
+        check("layout: все |off| < 20 мм",
+              len(offs2) > 0 and all(max(abs(dx), abs(dy)) < 20
+                                     for dx, dy in offs2), str(offs2))
+        for side, svg in (("front", classic.build_front(card2)),
+                          ("back", classic.build_back(card2))):
+            okxml, err = verify.check_svg_xml(svg)
+            check(f"SVG {side} (после parse)", okxml, err)
+        try:
+            cp.parse_card(img2, tesseract=None)
+            check("TesseractMissing без tesseract", False)
+        except cp.TesseractMissing:
+            check("TesseractMissing без tesseract", True)
+
+        # --- GUI-путь: ручная рамка на back + «Распознать карточку» -> форма ---
+        from unittest.mock import patch
+        from PyQt6.QtWidgets import QMessageBox as _QMB
+        png2 = os.path.join(tmp, "photo2.png")
+        cv2.imwrite(png2, img2)
+        win._image.b_card.setChecked(True)  # снимает пипетку из [21]
+        win._image._load_image(png2)
+        check("GUI: картинка загружена", win._image._img is not None)
+        h2, w2 = win._image._img.shape[:2]
+        win._image.finish_card_rect(QPointF(w2 * 0.52, h2 * 0.1),
+                                    QPointF(w2 * 0.97, h2 * 0.9))
+        check("GUI: 1 ручная рамка", len(win._image._card_rects) == 1,
+              str(win._image._card_rects))
+        check("GUI: card_quads 4x2", win._image.card_quads()[0].shape == (4, 2))
+        captured = []
+
+        def _mb(*a, **k):  # QMessageBox: модалка блокировала бы offscreen-тест
+            captured.append(a[2] if len(a) > 2 else "")
+            return _QMB.StandardButton.Ok
+
+        with patch.object(_QMB, "information", _mb), \
+                patch.object(_QMB, "warning", _mb):
+            win._recognize()
+            check("GUI: воркер запущен",
+                  win._parse_worker is not None and win._parse_worker.isRunning())
+            res2, _lines2 = run_worker(win._parse_worker, timeout_ms=120000)
+        check("GUI: ok=True", res2["ok"], str(res2.get("path"))[:80])
+        check("GUI: Card", isinstance(res2["kind"], cm.Card))
+        check("GUI: диалог parse_done",
+              any("Распознано" in c for c in captured), str(captured)[:120])
+        check("GUI: email в форме",
+              win._content.e_bemail.text() == "youremail@email.com",
+              win._content.e_bemail.text())
+        check("GUI: phone в форме",
+              "123456789" in re.sub(r"\D", "", win._content.e_bphone.text()),
+              win._content.e_bphone.text())
+        win._image.b_card.setChecked(False)
+        win._image.b_rect.setChecked(True)
+        win._image._card_rects = []
+    else:
+        print("  tesseract не установлен — секция [23] пропущена")
+
+    print("[24] Регрессия на реальных фото (headless; skip без каталога)")
+    TDIR24 = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "визитки для тестов распознавания и парсинга данных")
+    photos24 = [p for p in glob.glob(os.path.join(TDIR24, "*"))
+                if p.lower().endswith((".jpg", ".jpeg", ".png"))]
+    if not photos24:
+        print("  каталог с фото не найден — секция [24] пропущена")
+    else:
+        from core import card_parse as cp
+        tess24 = config.find_tesseract()
+        if not tess24:
+            print("  tesseract не установлен — секция [24] пропущена")
+        else:
+            def _pick24(sub):
+                for p in photos24:
+                    if sub in os.path.basename(p).lower():
+                        return p
+                return None
+
+            def _has24(hay, *needles):
+                hay = (hay or "").lower()
+                return any(n.lower() in hay for n in needles)
+
+            parsed24 = []
+            for tag, sub in (("img1", "photo"), ("v1", "версия 1"),
+                             ("v2", "версия 2")):
+                p = _pick24(sub)
+                if not p:
+                    print(f"  ! фото {tag} («{sub}») не найдено — пропускаю")
+                    continue
+                img24 = cp.load_image(p)
+                if img24 is None:
+                    print(f"  ! фото {tag} не загрузилось — пропускаю")
+                    continue
+                card24, rep24 = cp.parse_card(img24, tesseract=tess24,
+                                              log=lambda m: None)
+                parsed24.append((tag, card24, rep24))
+
+            MB24 = 2 * 1024 * 1024
+            for tag, card24, rep24 in parsed24:  # общие: SVG + размер bg_image
+                for side, svg in (("front", classic.build_front(card24)),
+                                  ("back", classic.build_back(card24))):
+                    okxml, err = verify.check_svg_xml(svg)
+                    check(f"{tag}: SVG {side} валиден", okxml, err)
+                for side in ("front", "back"):
+                    check(f"{tag}: {side}.bg_image < 2МБ",
+                          len(getattr(card24, side).bg_image) < MB24,
+                          str(len(getattr(card24, side).bg_image)))
+
+            for tag, card24, rep24 in parsed24:  # img1: градиент + контакты
+                if tag != "img1":
+                    continue
+                check("img1: name+title — INTERIOR/URBAN",
+                      _has24(card24.front.name + " " + card24.front.title,
+                             "interior", "urban"),
+                      card24.front.name + " | " + card24.front.title)
+                check("img1: back.role — MANAGER",
+                      _has24(card24.back.role, "manager"), card24.back.role)
+                check("img1: back.name — JANE/YANE",
+                      _has24(card24.back.name, "jane", "yane"), card24.back.name)
+                check("img1: back.phone 123456789",
+                      "123456789" in re.sub(r"\D", "", card24.back.phone),
+                      card24.back.phone)
+                check("img1: back.email", "@" in card24.back.email,
+                      card24.back.email)
+                check("img1: www в unplaced",
+                      any("www" in u for u in rep24["unplaced"]),
+                      str(rep24["unplaced"]))
+                check("img1: front.bg_image != '' (градиент)",
+                      card24.front.bg_image != "", "пусто")
+
+            for tag, card24, rep24 in parsed24:  # v1: крем, flat, услуги чистые
+                if tag != "v1":
+                    continue
+                check("v1: front.name — Karina",
+                      _has24(card24.front.name, "karina"), card24.front.name)
+                check("v1: front.title — врач/дерматолог",
+                      _has24(card24.front.title, "врач", "дерматолог"),
+                      card24.front.title)
+                check("v1: front.slogan — молод/красот",
+                      _has24(card24.front.slogan, "молод", "красот"),
+                      card24.front.slogan)
+                check("v1: back.name — Карина/Karina",
+                      _has24(card24.back.name, "карина", "karina"),
+                      card24.back.name)
+                check("v1: back.role != name",
+                      card24.back.role.lower() != card24.back.name.lower(),
+                      card24.back.role + " | " + card24.back.name)
+                svc24 = " ".join(card24.back.services_left
+                                 + card24.back.services_right).lower()
+                check("v1: услуги без имени/роли",
+                      "карина" not in svc24 and "kocmet" not in svc24, svc24)
+                check("v1: back.phone 551 без '@'",
+                      "551" in card24.back.phone
+                      and not card24.back.phone.lstrip().startswith("@"),
+                      card24.back.phone)
+                check("v1: back.header — эстетическ",
+                      _has24(card24.back.header, "эстетическ"),
+                      card24.back.header)
+                check("v1: front.bg_image == '' (плоский крем)",
+                      card24.front.bg_image == "",
+                      str(len(card24.front.bg_image)))
+
+            for tag, card24, rep24 in parsed24:  # v2: дерево + цветные QR
+                if tag != "v2":
+                    continue
+                check("v2: back.name — karina без '='",
+                      _has24(card24.back.name, "karina")
+                      and "=" not in card24.back.name, card24.back.name)
+                check("v2: back.role — косметолог",
+                      _has24(card24.back.role, "косметолог"), card24.back.role)
+                check("v2: front.bg_image != '' (дерево)",
+                      card24.front.bg_image != "", "пусто")
+                nqr24 = sum(1 for u in (card24.back.qr_ig, card24.back.qr_tg)
+                            if u and not u.startswith("stub:"))
+                if nqr24 >= 2:
+                    check("v2: QR — instagram",
+                          "instagram" in card24.back.qr_ig.lower(),
+                          card24.back.qr_ig)
+                    check("v2: QR — telegram",
+                          "t.me" in card24.back.qr_tg.lower(),
+                          card24.back.qr_tg)
+                else:
+                    print(f"  [warn] v2: QR декодировано {nqr24}/2 — "
+                          f"{card24.back.qr_ig!r} / {card24.back.qr_tg!r}")
 
     win.close()
     print()

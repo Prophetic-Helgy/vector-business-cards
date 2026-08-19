@@ -95,6 +95,14 @@ class ExportWorker(QThread):
             f.write(back_g)
         self.log.emit("SVG: front.svg, back.svg (без линий реза, print-ready)"
                       + (" — текст в кривые" if self.curves else ""))
+        # фон: сплошной цвет (вектор) или растр с фото (data URI в SVG)
+        for side in ("front", "back"):
+            b64 = getattr(card, side).bg_image
+            if b64:
+                kb = len(b64.split(",", 1)[-1]) * 3 // 4 // 1024
+                self.log.emit(f"фон: растр с фото, {side} ({kb} КБ)")
+        if not (card.front.bg_image or card.back.bg_image):
+            self.log.emit("фон: сплошной цвет")
 
         if self.do_pdf:
             fp = os.path.join(out, "front.pdf")
@@ -107,10 +115,13 @@ class ExportWorker(QThread):
             pdf_export.merge_both(fp, bp, both)
             self.log.emit("PDF: both_sides.pdf (склейка 2 стр.)")
 
+            bg_r = {"front": bool(card.front.bg_image),
+                    "back": bool(card.back.bg_image),
+                    "both": bool(card.front.bg_image or card.back.bg_image)}
             if self.curves:
                 self.log.emit("Проверка PDF (кривые: 0 растров / 0 шрифтов / 0 текста):")
                 for name, p in (("front", fp), ("back", bp), ("both", both)):
-                    a = verify.audit_pdf(p, sp.field_w, sp.field_h)
+                    a = verify.audit_pdf(p, sp.field_w, sp.field_h, bg_raster=bg_r[name])
                     ok = a["ok_vector"] and a["ok_curves"] and a["ok_size"]
                     self.log.emit(f"  {name}.pdf: {'OK' if ok else 'WARN'}  "
                              f"стр={a['pages']} растр={a['raster']} "
@@ -119,7 +130,7 @@ class ExportWorker(QThread):
             else:
                 self.log.emit("Проверка PDF (растр / живой текст / размер):")
                 for name, p in (("front", fp), ("back", bp), ("both", both)):
-                    a = verify.audit_pdf(p, sp.field_w, sp.field_h)
+                    a = verify.audit_pdf(p, sp.field_w, sp.field_h, bg_raster=bg_r[name])
                     ok = a["ok_vector"] and a["ok_text"] and a["ok_size"]
                     self.log.emit(f"  {name}.pdf: {'OK' if ok else 'WARN'}  "
                              f"стр={a['pages']} растр={a['raster']} "

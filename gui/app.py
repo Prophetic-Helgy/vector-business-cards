@@ -22,6 +22,7 @@ from gui.image_pane import ImagePane
 from gui.content_pane import ContentPane
 from gui.preview_pane import PreviewPane
 from gui.export_worker import ExportWorker
+from gui.parse_worker import ParseWorker
 
 BRAND = "Vector Business Cards"
 
@@ -32,6 +33,7 @@ class MainApp(QMainWindow):
         self.setWindowTitle(BRAND)
         self.resize(1180, 760)
         self._worker = None
+        self._parse_worker = None
         self._last_out = None
         self._pdf_side = "front"
 
@@ -61,6 +63,7 @@ class MainApp(QMainWindow):
         self._content.changed.connect(self._sync_undo_redo)
         self._image.logo_traced.connect(self._on_logo_traced)
         self._image.color_picked.connect(self._content.set_color)
+        self._image.recognize_requested.connect(self._recognize)
         self._preview.pdf_preview_requested.connect(self._preview_as_pdf)
         self._preview.offset_committed.connect(self._content.set_layout_offset)
         self._preview.layout_reset_requested.connect(
@@ -260,10 +263,53 @@ class MainApp(QMainWindow):
         self._content.set_logo(d, w, h)
         self.statusBar().showMessage(i18n.tr("st.logo"))
 
+    # --- распознавание макета (v1.2) ---
+    def _recognize(self):
+        if (self._worker is not None and self._worker.isRunning()) or \
+                (self._parse_worker is not None and self._parse_worker.isRunning()):
+            return
+        img = self._image._img
+        if img is None:
+            QMessageBox.information(self, i18n.tr("dlg.parse"),
+                                    i18n.tr("img.recog_no_img"))
+            return
+        tess = config.find_tesseract()
+        if tess is None:
+            QMessageBox.warning(self, i18n.tr("dlg.parse"),
+                                i18n.tr("img.recog_no_tess"))
+            return
+        self._image.set_status(i18n.tr("img.status_recognizing"))
+        worker = ParseWorker(img, self._image.card_quads(), tess)
+        self._parse_worker = worker
+        worker.log.connect(lambda m: self.statusBar().showMessage(m))
+        worker.done.connect(self._parse_done)
+        self._busy(True)
+        worker.start()
+
+    def _parse_done(self, ok, card, report):
+        self._busy(False)
+        if ok:
+            self.load_card(card)
+            placed, unplaced = len(report["placed"]), len(report["unplaced"])
+            self.statusBar().showMessage(i18n.tr("st.parsed", placed=placed))
+            self._image.set_status(i18n.tr("img.status_recognized", n=placed,
+                                           m=unplaced))
+            lines = ", ".join(report["placed"]) or "—"
+            msg_unplaced = i18n.tr("parse.unplaced",
+                                   list=", ".join(report["unplaced"]) or "—")
+            QMessageBox.information(self, i18n.tr("dlg.parse"),
+                                    i18n.tr("dlg.parse_done",
+                                            lines=lines, unplaced=msg_unplaced))
+        else:
+            self.statusBar().showMessage(str(report))
+            QMessageBox.warning(self, i18n.tr("dlg.parse"),
+                                i18n.tr("dlg.parse_fail", err=str(report)))
+
     # --- экспорт ---
     def _busy(self, on):
         self.b_export.setEnabled(not on)
         self.b_open.setEnabled(not on)
+        self._image.b_recognize.setEnabled(not on)
 
     def _worker_log(self, msg):
         self.log.appendPlainText(msg)
@@ -327,7 +373,8 @@ class MainApp(QMainWindow):
         os.startfile(self._last_out)
 
     def closeEvent(self, e):
-        if self._worker is not None and self._worker.isRunning():
+        if (self._worker is not None and self._worker.isRunning()) or \
+                (self._parse_worker is not None and self._parse_worker.isRunning()):
             if QMessageBox.question(self, i18n.tr("dlg.quit"),
                                     i18n.tr("dlg.quit_export")) \
                     != QMessageBox.StandardButton.Yes:

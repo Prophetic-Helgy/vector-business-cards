@@ -12,12 +12,18 @@ a = Analysis(
     ['run.py'],
     pathex=['.'],
     binaries=[],
-    datas=[('samples', 'samples'), ('fonts', 'fonts'), ('лого.jpg', '.')],
-    hiddenimports=['pymupdf', 'cv2', 'segno', 'numpy', 'PyQt6.QtSvg'],
+    datas=[('samples', 'samples'), ('fonts', 'fonts'), ('tesseract', 'tesseract'),
+           ('лого.jpg', '.')],
+    hiddenimports=['pymupdf', 'cv2', 'segno', 'numpy', 'pytesseract', 'PyQt6.QtSvg'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # easyocr/torch-цепь: pymupdf.table -> pandas/scipy -> torch (322 MB мёртвого
+    # груза; runtime-проверено: весь проект импортируется без них). lxml — опция
+    # fontTools (fallback: stdlib ElementTree), кривые без него работают.
+    excludes=['easyocr', 'torch', 'torchvision', 'functorch', 'onnxruntime',
+              'pyglet', 'IPython', 'matplotlib', 'mpl_toolkits', 'scipy',
+              'networkx', 'sympy', 'pandas', 'fsspec', 'tqdm', 'lxml'],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

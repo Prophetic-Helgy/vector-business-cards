@@ -1,13 +1,13 @@
 ; Inno Setup — «обычный» вариант: устанавливающий программу на ПК.
 ; Бренд: Vector Business Cards.
 ; Сборка:  build_setup.bat  (или:  "C:\Program Files (x86)\Inno Setup 7\ISCC.exe" installer.iss)
-; Результат:  dist\VectorBusinessCards-1.1-setup.exe
+; Результат:  dist\VectorBusinessCards-1.2-setup.exe
 ; Исходник:  dist\VectorBusinessCards\  (onedir-сборка из build_exe.bat).
 ; Устанавливается per-user (без прав администратора): меню Пуск, ярлык на
-; рабочем столе, деинсталлятор. Портативный вариант — VectorBusinessCards-1.1-portable.zip.
+; рабочем столе, деинсталлятор. Портативный вариант — VectorBusinessCards-1.2-portable.zip.
 
 #define AppName "Vector Business Cards"
-#define AppVersion "1.1"
+#define AppVersion "1.2"
 #define AppExe "VectorBusinessCards.exe"
 
 [Setup]

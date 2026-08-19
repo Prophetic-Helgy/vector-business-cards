@@ -34,11 +34,14 @@ SLOGAN_Y, SLOGAN_SZ, SLOGAN_LEN = 46.2, 2.7, 75.5
 
 # --- оборот ---
 HEADER_Y, HEADER_SZ, HEADER_LEN = 7.4, 2.9, 80.5
-SVC_TOP, SVC_LH, SVC_SZ = 12.0, 3.08, 2.55
+SVC_TOP, SVC_LH, SVC_SZ = 11.6, 2.95, 2.5
 LCOL_X, RCOL_X = 7.8, 53.7
-ROLE_Y, ROLE_SZ = 41.0, 4.0
-BNAME_Y, BNAME_SZ, BNAME_LEN = 45.9, 4.8, 25.3
-PHONE_GLYPH_Y, PHONE_X, PHONE_Y, PHONE_SZ = 48.95, 12.4, 50.0, 3.2
+ROLE_Y, ROLE_SZ = 37.4, 3.7
+BNAME_Y, BNAME_SZ, BNAME_LEN = 42.1, 4.5, 25.3
+PHONE_GLYPH_Y, PHONE_GLYPH_R = 44.9, 1.6
+PHONE_X, PHONE_Y, PHONE_SZ = 12.4, 45.8, 2.9
+EMAIL_Y, EMAIL_SZ = 49.0, 2.75
+ADDRESS_Y, ADDRESS_SZ = 52.2, 2.75
 QR_IG_X, QR_TG_X, QR_Y, QR_SZ = 62.65, 74.75, 45.88, 10.0
 
 # Дефолт стиля текстовых блоков: (кегль мм, семья, базовый weight).
@@ -54,6 +57,8 @@ STYLE_BLOCKS = {
     "role": (ROLE_SZ, "Playfair Display", 500),
     "bname": (BNAME_SZ, "Playfair Display", 500),
     "phone": (PHONE_SZ, "Montserrat", 500),
+    "email": (EMAIL_SZ, "Montserrat", 400),
+    "address": (ADDRESS_SZ, "Montserrat", 400),
 }
 
 
@@ -159,7 +164,7 @@ def _back_geom(card):
     # телефон: глиф (размер фиксированный) + текст — одним блоком
     size, fam, bold, ital = style_of(card, "phone")
     _s0, _f0, w0 = STYLE_BLOCKS["phone"]
-    gx, gy, gr = LCOL_X + 1.1, PHONE_GLYPH_Y, 2.0
+    gx, gy, gr = LCOL_X + 1.1, PHONE_GLYPH_Y, PHONE_GLYPH_R
     x0 = min(gx - gr, PHONE_X)
     y0 = min(gy - gr, PHONE_Y - size)
     x1 = max(gx + gr, PHONE_X + _text_w(bk.phone, size))
@@ -168,6 +173,16 @@ def _back_geom(card):
                   "desc": ("phone", gx, gy, gr, pal.accent,
                            PHONE_X, PHONE_Y, bk.phone, fam, size,
                            pal.ink, 700 if bold else w0,
+                           "italic" if ital else "normal")}
+    # email/address (v1.2): блок рисуется только при непустом тексте
+    for bid, y, txt in (("email", EMAIL_Y, bk.email), ("address", ADDRESS_Y, bk.address)):
+        if not txt:
+            continue
+        size, fam, bold, ital = style_of(card, bid)
+        _s0, _f0, w0 = STYLE_BLOCKS[bid]
+        g[bid] = {"rect": _text_rect(LCOL_X, y, txt, size, "start"),
+                  "desc": ("text", LCOL_X, y, txt, fam, size, pal.ink,
+                           "start", 0, 700 if bold else w0, 0, 1,
                            "italic" if ital else "normal")}
     if bk.qr_ig:
         g["qr_ig"] = {"rect": (QR_IG_X - QR_SZ / 2, QR_Y - QR_SZ / 2, QR_SZ, QR_SZ),
@@ -226,7 +241,9 @@ def _side_svg(card, side, guides):
     sp, pal = card.spec, card.palette
     bw, bh = sp.field_w, sp.field_h
     off = (card.layout or {}).get(side, {})
-    p = [S.svg_open(bw, bh, pal.bg, sp.serif_family, sp.sans_family), _scale_group(card)]
+    bg_img = card.front.bg_image if side == "front" else card.back.bg_image
+    p = [S.svg_open(bw, bh, pal.bg, sp.serif_family, sp.sans_family, bg_image=bg_img),
+         _scale_group(card)]
     geom = _front_geom(card) if side == "front" else _back_geom(card)
     for bid, b in geom.items():
         dx, dy = off.get(bid, (0.0, 0.0))

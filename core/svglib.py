@@ -31,17 +31,24 @@ TG_PLANE = ("M8.287 5.906q-1.168.486-4.666 2.01-.567.225-.595.442c-.03.243.275.3
 IG_SOLID = "#962FBF"
 
 
-def svg_open(bw, bh, bg, serif, sans, font_css=None):
+def svg_open(bw, bh, bg, serif, sans, font_css=None, bg_image=""):
     """<svg> + defs/style + фон. bw/bh — размер поля с вылетом (мм).
     Шрифты — встроенные @font-face (см. core/fonts); font_css="" — без <style>
-    («кривые»: шрифтов в SVG нет)."""
+    («кривые»: шрифтов в SVG нет).
+    bg_image — data URI PNG (фон-текстура с фото): вместо сплошного rect."""
     css = _fonts.font_face_css() if font_css is None else font_css
     style = f'<defs><style>{css}</style></defs>' if css else ""
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" '
+    xlink = ' xmlns:xlink="http://www.w3.org/1999/xlink"' if bg_image else ""
+    if bg_image:
+        bg_el = (f'<image x="0" y="0" width="{bw:g}" height="{bh:g}" '
+                 f'preserveAspectRatio="none" href="{bg_image}"/>')
+    else:
+        bg_el = f'<rect x="0" y="0" width="{bw:g}" height="{bh:g}" fill="{bg}"/>'
+    return (f'<svg xmlns="http://www.w3.org/2000/svg"'
+            f'{xlink} '
             f'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
             f'viewBox="0 0 {bw:g} {bh:g}" width="{bw:g}mm" height="{bh:g}mm">'
-            f'{style}'
-            f'<rect x="0" y="0" width="{bw:g}" height="{bh:g}" fill="{bg}"/>')
+            f'{style}{bg_el}')
 
 
 def die_line(tx0, ty0, tx1, ty1, r=3):

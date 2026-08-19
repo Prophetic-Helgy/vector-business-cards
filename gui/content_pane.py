@@ -7,7 +7,8 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout,
                              QGroupBox, QLineEdit, QPlainTextEdit, QPushButton,
-                             QDoubleSpinBox, QScrollArea, QLabel, QColorDialog, QComboBox)
+                             QDoubleSpinBox, QScrollArea, QLabel, QColorDialog, QComboBox,
+                             QCheckBox)
 
 import i18n
 from core import card_model as cm
@@ -29,6 +30,8 @@ STYLE_ROWS = [
     ("role", "srow.role"),
     ("bname", "srow.bname"),
     ("phone", "srow.phone"),
+    ("email", "srow.email"),
+    ("address", "srow.address"),
 ]
 
 
@@ -122,7 +125,8 @@ class ContentPane(QWidget):
 
         # --- Палитра ---
         self.g_pal = QGroupBox(i18n.tr("g.colors"))
-        pl = QHBoxLayout(self.g_pal)
+        pal_lay = QHBoxLayout(self.g_pal)
+        pl = QHBoxLayout()
         self._cbtn = {}
         self._pal_tip = {}
         for key, lkey in PALETTE_LABELS:
@@ -136,6 +140,20 @@ class ContentPane(QWidget):
             self._pal_tip[key] = tip
             pl.addWidget(tip)
             pl.addWidget(b, 1)
+        pal_lay.addLayout(pl, 1)
+        # «Фон с картинки»: буфер data URI + 2 галки (front/back); галка вкл,
+        # только если распарсер нашли текстурный фон (иначе пусто — disable)
+        self._bg_b64 = {"front": "", "back": ""}
+        self._bg_chk = {}
+        bg_box = QVBoxLayout()
+        for side in ("front", "back"):
+            c = QCheckBox()
+            c.setText(i18n.tr("pal.bg_photo",
+                              side=i18n.tr("g.front" if side == "front" else "g.back")))
+            c.toggled.connect(self.changed.emit)
+            self._bg_chk[side] = c
+            bg_box.addWidget(c)
+        pal_lay.addLayout(bg_box)
         lay.addWidget(self.g_pal)
 
         # --- Лицевая ---
@@ -159,6 +177,8 @@ class ContentPane(QWidget):
         self.e_brole = QLineEdit()
         self.e_bname = QLineEdit()
         self.e_bphone = QLineEdit()
+        self.e_bemail = QLineEdit()
+        self.e_baddress = QLineEdit()
         self.e_qrig = QLineEdit()
         self.e_qrtg = QLineEdit()
         self.e_sleft = QPlainTextEdit(); self.e_sleft.setFixedHeight(120)
@@ -167,6 +187,7 @@ class ContentPane(QWidget):
         for fkey, field in (("f.header", self.e_bheader), ("f.svc_left", self.e_sleft),
                             ("f.svc_right", self.e_sright), ("f.role", self.e_brole),
                             ("f.name", self.e_bname), ("f.phone", self.e_bphone),
+                            ("f.email", self.e_bemail), ("f.address", self.e_baddress),
                             ("f.qr_ig", self.e_qrig), ("f.qr_tg", self.e_qrtg)):
             lb = QLabel(i18n.tr(fkey))
             self._bl_lbls.append((fkey, lb))
@@ -182,7 +203,7 @@ class ContentPane(QWidget):
         self._fields = (self.e_trim_w, self.e_trim_h, self.e_bleed, self.e_corner,
                         self.e_fname, self.e_ftitle, self.e_fslogan,
                         self.e_bheader, self.e_sleft, self.e_sright, self.e_brole, self.e_bname,
-                        self.e_bphone, self.e_qrig, self.e_qrtg)
+                        self.e_bphone, self.e_bemail, self.e_baddress, self.e_qrig, self.e_qrtg)
         for w in self._fields:
             w.textChanged.connect(self.changed.emit)
 
@@ -202,6 +223,10 @@ class ContentPane(QWidget):
         self.g_pal.setTitle(i18n.tr("g.colors"))
         for key, lkey in PALETTE_LABELS:
             self._pal_tip[key].setText(i18n.tr(lkey))
+        for side in ("front", "back"):
+            self._bg_chk[side].setText(
+                i18n.tr("pal.bg_photo",
+                        side=i18n.tr("g.front" if side == "front" else "g.back")))
         self.g_f.setTitle(i18n.tr("g.front"))
         for fkey, lb in self._fl_lbls:
             lb.setText(i18n.tr(fkey))
@@ -347,13 +372,19 @@ class ContentPane(QWidget):
         d, w, h = self._logo
         front = cm.FrontContent(logo_d=d, logo_w=w, logo_h=h,
                                 name=self.e_fname.text(), title=self.e_ftitle.text(),
-                                slogan=self.e_fslogan.text())
+                                slogan=self.e_fslogan.text(),
+                                bg_image=self._bg_b64["front"]
+                                if self._bg_chk["front"].isChecked() else "")
         back = cm.BackContent(header=self.e_bheader.text(),
                               services_left=self._lines(self.e_sleft),
                               services_right=self._lines(self.e_sright),
                               role=self.e_brole.text(), name=self.e_bname.text(),
                               phone=self.e_bphone.text(),
-                              qr_ig=self.e_qrig.text(), qr_tg=self.e_qrtg.text())
+                              email=self.e_bemail.text(),
+                              address=self.e_baddress.text(),
+                              qr_ig=self.e_qrig.text(), qr_tg=self.e_qrtg.text(),
+                              bg_image=self._bg_b64["back"]
+                              if self._bg_chk["back"].isChecked() else "")
         return cm.Card(spec=spec, palette=pal, front=front, back=back,
                        layout=cm.Card._clean_layout(self._layout),
                        style=cm.Card._clean_style(self._style_from_ui()))
@@ -379,6 +410,15 @@ class ContentPane(QWidget):
         for k, _ in PALETTE_LABELS:
             self._style_cbtn(k)
         self._logo = (card.front.logo_d, card.front.logo_w, card.front.logo_h)
+        # «Фон с картинки»: буфер + галки (disable, если фон сплошной — нечего включать)
+        self._bg_b64["front"] = card.front.bg_image
+        self._bg_b64["back"] = card.back.bg_image
+        for side in ("front", "back"):
+            chk = self._bg_chk[side]
+            chk.blockSignals(True)
+            chk.setChecked(bool(getattr(card, side).bg_image))
+            chk.setEnabled(bool(getattr(card, side).bg_image))
+            chk.blockSignals(False)
         self._layout = cm.Card._clean_layout(getattr(card, "layout", None))
         self._history.clear()  # новый документ — undo/redo раскладки начинаются заново
         self._redo.clear()
@@ -391,6 +431,8 @@ class ContentPane(QWidget):
         self.e_brole.setText(card.back.role)
         self.e_bname.setText(card.back.name)
         self.e_bphone.setText(card.back.phone)
+        self.e_bemail.setText(card.back.email)
+        self.e_baddress.setText(card.back.address)
         self.e_qrig.setText(card.back.qr_ig)
         self.e_qrtg.setText(card.back.qr_tg)
         for w in self._fields:

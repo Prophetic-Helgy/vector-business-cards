@@ -70,6 +70,7 @@ class FrontContent:
     name: str = "Твоё имя"
     title: str = "Твоя должность"
     slogan: str = "Твой слоган"
+    bg_image: str = ""       # data URI PNG: фон-текстура с фото (пусто = сплошной цвет)
 
 
 @dataclass
@@ -80,8 +81,11 @@ class BackContent:
     role: str = "Твоя роль"
     name: str = "Твоё имя"
     phone: str = "Твой телефон"
+    email: str = ""            # пустой по умолчанию: блок на обороте рисуется только при тексте
+    address: str = ""          # (как email; авто-заполнение — card_parse, v1.2)
     qr_ig: str = "stub:instagram"
     qr_tg: str = "stub:telegram"
+    bg_image: str = ""       # data URI PNG: фон-текстура с фото (пусто = сплошной цвет)
 
 
 @dataclass

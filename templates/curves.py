@@ -116,8 +116,9 @@ def _side_svg(card, side, guides):
     sp, pal = card.spec, card.palette
     off = (card.layout or {}).get(side, {})
     # без @font-face вообще: шрифтов в кривом SVG нет
+    bg_img = card.front.bg_image if side == "front" else card.back.bg_image
     p = [S.svg_open(sp.field_w, sp.field_h, pal.bg, sp.serif_family, sp.sans_family,
-                    font_css=""),
+                    font_css="", bg_image=bg_img),
          classic._scale_group(card)]
     geom = classic._front_geom(card) if side == "front" else classic._back_geom(card)
     for bid, b in geom.items():

@@ -51,6 +51,23 @@ def find_chrome():
     return None
 
 
+# --- Tesseract (OCR: авто-разбор макета, v1.2). Бандл: tesseract/ рядом с приложением. ---
+TESSERACT_CANDIDATES = [
+    os.path.join(BUNDLE_ROOT, "tesseract", "tesseract.exe"),
+    os.environ.get("PROGRAMFILES", "") + r"\Tesseract-OCR\tesseract.exe",
+    os.environ.get("PROGRAMFILES(X86)", "") + r"\Tesseract-OCR\tesseract.exe",
+]
+
+
+def find_tesseract():
+    """Возвращает путь к tesseract.exe (бандл -> winget -> PATH), либо None."""
+    for p in TESSERACT_CANDIDATES:
+        if p and os.path.exists(p):
+            return p
+    import shutil
+    return shutil.which("tesseract")
+
+
 def ensure_out(sub=""):
     d = os.path.join(OUT_ROOT, sub) if sub else OUT_ROOT
     os.makedirs(d, exist_ok=True)

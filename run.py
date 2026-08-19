@@ -123,6 +123,75 @@ def run_selftest():
             fail(f"PDF/QR: {e}")
             traceback.print_exc()
 
+    # [4] Распознавание (v1.2): headless parse_card на синтетическом back
+    tess = config.find_tesseract()
+    print(f"[4] Распознавание: parse_card на синтетическом back (tesseract: {tess})")
+    if not tess:
+        print("  tesseract не установлен — СКИП")
+    else:
+        try:
+            import numpy as np
+            from PIL import Image, ImageDraw, ImageFont
+            import segno
+            from core import card_parse as cp
+
+            # 960x560 = 9:5 -> fallback detect_card_rects «вся картинка»
+            pil = Image.new("RGB", (960, 560), (26, 20, 20))  # RGB: тёмный фон
+            d = ImageDraw.Draw(pil)
+            fnt = lambda px: ImageFont.truetype(
+                os.path.join(config.FONTS_DIR, "Montserrat[wght].ttf"), px)
+            light = (240, 237, 232)
+            d.text((480, 230), "JANE WATTS", font=fnt(45), fill=light, anchor="mm")
+            d.text((480, 320), "MANAGER", font=fnt(24), fill=light, anchor="mm")
+            d.text((480, 390), "+123 456789", font=fnt(24), fill=light, anchor="mm")
+            d.text((480, 450), "youremail@email.com", font=fnt(22),
+                   fill=light, anchor="mm")
+            # tg QR в правом нижнем углу
+            qr = segno.make("https://t.me/selftest")
+            n, s = len(qr.matrix), 6
+            dark = np.kron(np.array(qr.matrix, dtype=bool),
+                           np.ones((s, s), dtype=bool))
+            qimg = np.full((dark.shape[0] + 12, dark.shape[0] + 12, 3), 255, np.uint8)
+            qimg[6:6 + dark.shape[0], 6:6 + dark.shape[0]][dark] = (20, 20, 20)
+            import cv2
+            arr = cv2.cvtColor(np.array(pil), cv2.COLOR_RGB2BGR)
+            y0, x0 = 560 - qimg.shape[0] - 30, 960 - qimg.shape[1] - 30
+            arr[y0:y0 + qimg.shape[0], x0:x0 + qimg.shape[1]] = qimg
+
+            try:
+                cp.parse_card(arr, tesseract=None)
+                fail("TesseractMissing не брошен без tesseract")
+            except cp.TesseractMissing:
+                print("  TesseractMissing (без tesseract) ok")
+
+            card4, rep4 = cp.parse_card(arr, tesseract=tess, log=lambda m: None)
+            ph = "".join(c for c in card4.back.phone if c.isdigit())
+            if "123456789" not in ph:
+                fail(f"phone: {card4.back.phone!r}")
+            else:
+                print(f"  phone ok {card4.back.phone!r}")
+            if "@" not in card4.back.email or len(card4.back.email) < 10:
+                fail(f"email: {card4.back.email!r}")
+            else:
+                print(f"  email ok {card4.back.email!r}")
+            if card4.back.qr_tg != "https://t.me/selftest":
+                fail(f"qr_tg: {card4.back.qr_tg!r}")
+            else:
+                print("  qr_tg декод ok")
+            if rep4["sides"] != ["back"]:
+                fail(f"sides: {rep4['sides']}")
+            else:
+                print(f"  sides ok {rep4['sides']}")
+            okxml, err = verify.check_svg_xml(classic.build_back(card4))
+            if not okxml:
+                fail(f"back.svg (после parse): {err}")
+            else:
+                print("  back.svg (после parse) XML ok")
+        except Exception as e:
+            import traceback
+            fail(f"Распознавание: {e}")
+            traceback.print_exc()
+
     print("== RESULT: " + ("PASS" if ok else "FAIL") + " ==")
     return 0 if ok else 1
 

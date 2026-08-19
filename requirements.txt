@@ -5,3 +5,4 @@ pillow
 segno
 pymupdf
 fonttools>=4.62  # PDF «в кривые»: текст -> <path> (varLib.instancer, SVGPathPen)
+pytesseract>=0.3.10  # распознавание макета (бандл tesseract.exe в tesseract/)

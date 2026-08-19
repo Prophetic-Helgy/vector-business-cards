@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Вкладка «Исходник»: загрузка PNG, выделение области логотипа (rect) или
-пипетка цвета, трассировка логотипа в вектор (logo_trace).
-Сигналы: logo_traced(d, w, h), color_picked(hex)."""
+пипетка цвета, трассировка логотипа в вектор (logo_trace); ручной режим
+«Рамки карточек» (до 2 рамок) + сигнал «Распознать карточку».
+Сигналы: logo_traced(d, w, h), color_picked(hex), recognize_requested()."""
 import os
 
 import cv2
@@ -29,7 +30,7 @@ class _ImageView(QGraphicsView):
             super().mousePressEvent(e)
             return
         sc = self.mapToScene(e.position().toPoint())
-        if self.pane.mode == "rect":
+        if self.pane.mode in ("rect", "card"):  # card — та же резинка
             self._drag = sc
             self.pane._update_rubber(sc, sc)
         elif self.pane.mode == "pipette":
@@ -43,7 +44,11 @@ class _ImageView(QGraphicsView):
 
     def mouseReleaseEvent(self, e):
         if self._drag is not None:
-            self.pane.finish_rect(self._drag, self.mapToScene(e.position().toPoint()))
+            end = self.mapToScene(e.position().toPoint())
+            if self.pane.mode == "card":
+                self.pane.finish_card_rect(self._drag, end)
+            else:
+                self.pane.finish_rect(self._drag, end)
             self._drag = None
         else:
             super().mouseReleaseEvent(e)
@@ -52,11 +57,14 @@ class _ImageView(QGraphicsView):
 class ImagePane(QWidget):
     logo_traced = pyqtSignal(str, int, int)
     color_picked = pyqtSignal(str, str)  # hex, key_слота_палитры
+    recognize_requested = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._img = None
         self._rect = None
+        self._card_rects = []  # [(x0, y0, x1, y1)] — ручной режим «Рамки карточек»
+        self._card_items = []  # зелёные QGraphicsRectItem рамок
         self.mode = "rect"
 
         top = QHBoxLayout()
@@ -69,12 +77,18 @@ class ImagePane(QWidget):
         self.b_rect.setChecked(True)
         self.b_pipe = QPushButton(i18n.tr("img.pipette"))
         self.b_pipe.setCheckable(True)
-        for i, b in enumerate((self.b_rect, self.b_pipe)):
+        self.b_card = QPushButton(i18n.tr("img.card_mode"))
+        self.b_card.setCheckable(True)
+        for i, b in enumerate((self.b_rect, self.b_pipe, self.b_card)):
             self.m_grp.addButton(b, i)
         self.b_rect.toggled.connect(lambda on: self._set_mode("rect" if on else None))
         self.b_pipe.toggled.connect(lambda on: self._set_mode("pipette" if on else None))
+        self.b_card.toggled.connect(lambda on: self._set_mode("card" if on else None))
         self.b_trace = QPushButton(i18n.tr("img.trace"))
         self.b_trace.clicked.connect(self.trace)
+        self.b_recognize = QPushButton(i18n.tr("img.recognize"))
+        self.b_recognize.setMinimumWidth(112)
+        self.b_recognize.clicked.connect(self.recognize_requested.emit)
         top.addWidget(self.b_open)
         top.addWidget(self.b_rect)
         top.addWidget(self.b_pipe)
@@ -86,6 +100,7 @@ class ImagePane(QWidget):
         top.addWidget(self.c_slot)
         top.addStretch(1)
         top.addWidget(self.b_trace)
+        top.addWidget(self.b_recognize)
 
         row2 = QHBoxLayout()
         self.l_thresh = QLabel(i18n.tr("img.threshold"))
@@ -139,7 +154,9 @@ class ImagePane(QWidget):
         self.b_open.setText(i18n.tr("img.open"))
         self.b_rect.setText(i18n.tr("img.rect"))
         self.b_pipe.setText(i18n.tr("img.pipette"))
+        self.b_card.setText(i18n.tr("img.card_mode"))
         self.b_trace.setText(i18n.tr("img.trace"))
+        self.b_recognize.setText(i18n.tr("img.recognize"))
         self.l_slot.setText(i18n.tr("img.slot"))
         for i, (k, _lkey) in enumerate(PALETTE_LABELS):
             self.c_slot.setItemText(i, i18n.tr(f"pal.{k}"))
@@ -183,8 +200,15 @@ class ImagePane(QWidget):
         self._scene.setSceneRect(0, 0, w, h)
         self._view.fitInView(self._scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
         self._rect = None
+        self._clear_card_rects()
         self._rubber.hide()
         self._status.setText(f"{os.path.basename(path)}  {w}x{h} px")
+
+    def _clear_card_rects(self):
+        self._card_rects = []
+        for it in self._card_items:
+            self._scene.removeItem(it)
+        self._card_items = []
 
     # --- выделение ---
     def _update_rubber(self, a, b):
@@ -202,6 +226,35 @@ class ImagePane(QWidget):
         x1, y1 = min(self._img.shape[1], int(r.right())), min(self._img.shape[0], int(r.bottom()))
         self._rect = (x0, y0, x1, y1)
         self._status.setText(i18n.tr("img.status_sel", w=x1 - x0, h=y1 - y0))
+
+    def finish_card_rect(self, a, b):
+        """Рамка карточки: до 2 шт (третья начинает заново), мин 40x25 px."""
+        r = QRectF(a, b).normalized()
+        if r.width() < 40 or r.height() < 25:
+            self._rubber.hide()
+            return
+        x0, y0 = max(0, int(r.left())), max(0, int(r.top()))
+        x1, y1 = min(self._img.shape[1], int(r.right())), min(self._img.shape[0], int(r.bottom()))
+        if len(self._card_rects) >= 2:
+            self._clear_card_rects()
+        self._card_rects.append((x0, y0, x1, y1))
+        it = QGraphicsRectItem(x0, y0, x1 - x0, y1 - y0)
+        it.setPen(QPen(QColor("#2E7D32"), 2))
+        self._scene.addItem(it)
+        self._card_items.append(it)
+        self._rubber.hide()
+        self._status.setText(i18n.tr("img.status_card_draw", w=x1 - x0, h=y1 - y0,
+                                     n=len(self._card_rects)))
+
+    def card_quads(self):
+        """Нарисованные рамки -> [4x2 int32] (tl,tr,br,bl) или None — авто-поиск."""
+        if not self._card_rects:
+            return None
+        return [np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.int32)
+                for x0, y0, x1, y1 in self._card_rects]
+
+    def set_status(self, text):
+        self._status.setText(text)
 
     def pick_color(self, x, y):
         if self._img is None:
