@@ -59,6 +59,7 @@ STYLE_BLOCKS = {
     "phone": (PHONE_SZ, "Montserrat", 500),
     "email": (EMAIL_SZ, "Montserrat", 400),
     "address": (ADDRESS_SZ, "Montserrat", 400),
+    "burl": (ADDRESS_SZ, "Montserrat", 400),
 }
 
 
@@ -184,6 +185,29 @@ def _back_geom(card):
                   "desc": ("text", LCOL_X, y, txt, fam, size, pal.ink,
                            "start", 0, 700 if bold else w0, 0, 1,
                            "italic" if ital else "normal")}
+    # сайт (v1.2.2): строка адреса, конец правого поля; при переполнении
+    # строки адрес и сайт сжимаются textLength пропорционально (зазор 2 мм)
+    if bk.url:
+        size, fam, bold, ital = style_of(card, "burl")
+        _s0, _f0, w0 = STYLE_BLOCKS["burl"]
+        urx = CW - LCOL_X
+        asize = style_of(card, "address")[0] if bk.address else size
+        aw0 = _text_w(bk.address, asize) if bk.address else 0.0
+        uw0 = _text_w(bk.url, size)
+        alen = ulen = 0.0
+        if aw0 + uw0 + 2.0 > urx - LCOL_X:
+            scale = (urx - LCOL_X - 2.0) / max(aw0 + uw0, 0.001)
+            alen, ulen = aw0 * scale, uw0 * scale
+        g["burl"] = {"rect": _text_rect(urx, ADDRESS_Y, bk.url, size, "end", ulen),
+                     "desc": ("text", urx, ADDRESS_Y, bk.url, fam, size, pal.ink,
+                              "end", 0, 700 if bold else w0, ulen, 1,
+                              "italic" if ital else "normal")}
+        if alen > 0 and "address" in g:
+            d = list(g["address"]["desc"])
+            d[11] = alen  # textLength: desc = (.., ls, weight, length, op, style)
+            g["address"]["desc"] = tuple(d)
+            x, y, _w, h = g["address"]["rect"]
+            g["address"]["rect"] = (x, y, alen, h)
     if bk.qr_ig:
         g["qr_ig"] = {"rect": (QR_IG_X - QR_SZ / 2, QR_Y - QR_SZ / 2, QR_SZ, QR_SZ),
                       "desc": ("qr", bk.qr_ig, QR_IG_X, QR_Y, QR_SZ,

@@ -12,6 +12,7 @@ i18n: 9 языков, смена языка, RTL, сохранение state.
 Скриншоты — в test_shots/ (путь каждого — в лог).
 Exit 0 — всё зелёное, 1 — есть FAIL.
 """
+import base64
 import glob
 import os
 import re
@@ -319,8 +320,9 @@ def main():
     check("e_serif/e_sans убраны из формы",
           not hasattr(cp, "e_serif") and not hasattr(cp, "e_sans"))
     want = {"name", "title", "slogan", "header", "services_left",
-            "services_right", "role", "bname", "phone", "email", "address"}
-    check("11 строк стиля (все текстовые блоки)", set(cp._st_size) == want,
+            "services_right", "role", "bname", "phone", "email", "address",
+            "burl"}
+    check("12 строк стиля (все текстовые блоки)", set(cp._st_size) == want,
           str(sorted(cp._st_size)))
     check("спинбоксы: 1.0–12.0 мм, шаг 0.05",
           all(abs(s.minimum() - 1.0) < 1e-9 and abs(s.maximum() - 12.0) < 1e-9
@@ -750,7 +752,7 @@ def main():
     print("[21] i18n: 9 языков, смена языка, RTL, сохранение state")
     ru_keys = set(i18n._STR["ru"])
     check("полнота ключей: 9 локалей = ru",
-          len(ru_keys) == 117 and all(set(d) == ru_keys for d in i18n._STR.values()),
+          len(ru_keys) == 119 and all(set(d) == ru_keys for d in i18n._STR.values()),
           str({c: len(d) for c, d in i18n._STR.items()}))
     check("ru по умолчанию", i18n.current() == "ru")
     check("ru: кнопка «Открыть макет из картинки» в 2 строки",
@@ -862,7 +864,14 @@ def main():
               card2.back.qr_ig)
         check("qr_tg декод", card2.back.qr_tg == "https://t.me/yourusername",
               card2.back.qr_tg)
-        check("сайт в unplaced", any("yourwebsite" in u for u in rep2["unplaced"]),
+        # v1.2.2: сайт размещается в блоке burl (ранее — unplaced «сайт: …»).
+        # Точное сравнение нельзя: OCR 20-пиксельной синтетики даёт
+        # 'www yourwebsite.com' — показываем как прочитано, без «исправления»
+        check("back.url — сайт",
+              "yourwebsite" in (card2.back.url or "").lower(),
+              repr(card2.back.url))
+        check("сайт не в unplaced",
+              not any("yourwebsite" in u for u in rep2["unplaced"]),
               str(rep2["unplaced"]))
         check("front.bg_image пустой (плоский фон)", card2.front.bg_image == "",
               str(len(card2.front.bg_image)))
@@ -972,16 +981,33 @@ def main():
                                               log=lambda m: None)
                 parsed24.append((tag, card24, rep24))
 
-            MB24 = 2 * 1024 * 1024
+            MB24 = 4 * 1024 * 1024  # v1.2.2: фон в 2x (1920x1120) — PNG крупнее
             for tag, card24, rep24 in parsed24:  # общие: SVG + размер bg_image
                 for side, svg in (("front", classic.build_front(card24)),
                                   ("back", classic.build_back(card24))):
                     okxml, err = verify.check_svg_xml(svg)
                     check(f"{tag}: SVG {side} валиден", okxml, err)
                 for side in ("front", "back"):
-                    check(f"{tag}: {side}.bg_image < 2МБ",
+                    check(f"{tag}: {side}.bg_image < 4МБ",
                           len(getattr(card24, side).bg_image) < MB24,
                           str(len(getattr(card24, side).bg_image)))
+
+            # v1.2.2: фон с фото — 2x (1920x1120, 508 DPI) для исходников
+            # >=15 px/мм (v1/v2), 1x (960x560) для низкого разрешения (img1)
+            def _bg_shape(b64):
+                raw = base64.b64decode(b64.split(",", 1)[1])
+                im = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+                return im.shape[:2] if im is not None else None
+
+            for tag, card24, rep24 in parsed24:
+                if tag == "v2" and card24.front.bg_image:
+                    check("v2: front.bg 2x (1920x1120)",
+                          _bg_shape(card24.front.bg_image) == (1120, 1920),
+                          repr(_bg_shape(card24.front.bg_image)))
+                if tag == "img1" and card24.front.bg_image:
+                    check("img1: front.bg 1x (960x560) — низкий исходник",
+                          _bg_shape(card24.front.bg_image) == (560, 960),
+                          repr(_bg_shape(card24.front.bg_image)))
 
             for tag, card24, rep24 in parsed24:  # img1: градиент + контакты
                 if tag != "img1":
@@ -999,9 +1025,10 @@ def main():
                       card24.back.phone)
                 check("img1: back.email", "@" in card24.back.email,
                       card24.back.email)
-                check("img1: www в unplaced",
-                      any("www" in u for u in rep24["unplaced"]),
-                      str(rep24["unplaced"]))
+                # v1.2.2: сайт из unplaced — в поле back.url (бид burl)
+                check("img1: back.url — www",
+                      "www" in (card24.back.url or "").lower(),
+                      repr(card24.back.url))
                 check("img1: front.bg_image != '' (градиент)",
                       card24.front.bg_image != "", "пусто")
 

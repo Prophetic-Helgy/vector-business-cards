@@ -83,6 +83,7 @@ class BackContent:
     phone: str = "Твой телефон"
     email: str = ""            # пустой по умолчанию: блок на обороте рисуется только при тексте
     address: str = ""          # (как email; авто-заполнение — card_parse, v1.2)
+    url: str = ""              # сайт (авто-заполнение — card_parse, v1.2.2)
     qr_ig: str = "stub:instagram"
     qr_tg: str = "stub:telegram"
     bg_image: str = ""       # data URI PNG: фон-текстура с фото (пусто = сплошной цвет)

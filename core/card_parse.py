@@ -145,11 +145,12 @@ def detect_card_rects(img):
     return quads
 
 
-def warp_card(img, quad):
-    """Перспектива квада в плоское 960x560 px ровно (10 px/мм)."""
-    dst = np.float32([[0, 0], [CARD_W - 1, 0], [CARD_W - 1, CARD_H - 1], [0, CARD_H - 1]])
+def warp_card(img, quad, pxmm=10):
+    """Перспектива квада в плоское pxmm px/мм (по умолчанию 10: 960x560 px)."""
+    w, h = CARD_W * pxmm // 10, CARD_H * pxmm // 10
+    dst = np.float32([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]])
     M = cv2.getPerspectiveTransform(np.asarray(quad, dtype=np.float32), dst)
-    return cv2.warpPerspective(img, M, (CARD_W, CARD_H))
+    return cv2.warpPerspective(img, M, (w, h))
 
 
 # ---------- QR ----------
@@ -486,7 +487,8 @@ def map_back(lines, qrs):
     ПОСЛЕ имени: иначе 'YANE WATTS' крадёт заголовок) -> услуги по x<48 мм
     (<=MAX_SVC_PER_COL, перелив -> unplaced).
     -> (fields, unplaced, placed: {bid: line})."""
-    fields = {"header": "", "role": "", "name": "", "phone": "", "email": "", "address": ""}
+    fields = {"header": "", "role": "", "name": "", "phone": "", "email": "",
+              "address": "", "url": ""}
     unplaced, placed = [], {}
     rest = []
     for l in lines:
@@ -502,13 +504,20 @@ def map_back(lines, qrs):
             elif RE_HANDLE.match(t):
                 unplaced.append(f"ник: {t}")
             elif _is_url(t):
-                unplaced.append(f"сайт: {t}")
+                if fields["url"]:
+                    unplaced.append(f"сайт: {t}")  # второй сайт — некуда
+                else:
+                    fields["url"], placed["url"] = t, l
             else:
                 # tesseract иногда читает 'www.yourwebsite.com' как
                 # 'www yourwebsite.com' — ищем и без пробелов
                 m = RE_URL_FIND.search(t) or RE_URL_FIND.search(t.replace(" ", ""))
                 if m:
-                    unplaced.append(f"сайт: {m.group()}")
+                    if fields["url"]:
+                        unplaced.append(f"сайт: {m.group()}")  # второй сайт
+                    else:
+                        # только матчинг: '© @ www…' -> 'www…'
+                        fields["url"], placed["url"] = m.group().strip(), l
                 elif _is_address(t) and not fields["address"]:
                     fields["address"], placed["address"] = t, l
                 else:
@@ -675,36 +684,48 @@ def _layout_off(card, side, placed):
 
 # ---------- фон с фото ----------
 
-def extract_bg(warped, lines, qrs):
+def extract_bg(warped, lines, qrs, pxmm=10):
     """Фон стороны без текста/QR/логотипа -> (flat, png_b64).
 
-    mask = bbox всех строк (включая мусор) pad 6 px ∪ bbox QR ∪ компоненты
-    «чернил» (absdiff(gray, blur(51)) > 25, open 3x3, площадь 0.3–20% поля —
-    крупное не трогаем: текстура дерева остаётся) -> dilate 5x5 ->
-    inpaint TELEA r=7. Плоский фон (unmasked-пиксели оригинала, sample
-    >=5% поля: p90−p10 < 6.5 и std < 20 по каждому каналу — см. код) ->
-    flat=True, png_b64="" (векторный rect, 0 растра); иначе PNG 960x560 base64."""
+    warped — pxmm px/мм (по умолчанию 10: 960x560; для исходников >=15 px/мм
+    parse_card передаёт 20: 1920x1120). Все пиксельные размеры ядер/падов
+    масштабируются k = pxmm/10; пороги flatness — по значениям пикселей и
+    масштабно-инвариантны.
+
+    mask = bbox всех строк (включая мусор) pad 6 px/10px/мм ∪ bbox QR ∪
+    компоненты «чернил» (absdiff(gray, blur(51k)) > 25, open (2k+1)^2, площадь
+    0.3–20% поля — крупное не трогаем: текстура дерева остаётся) ->
+    dilate (4k+1)^2 -> inpaint TELEA r=7k. Плоский фон (unmasked-пиксели
+    оригинала, sample >=5% поля: p90−p10 < 6.5 и std < 20 по каждому каналу —
+    см. код) -> flat=True, png_b64="" (векторный rect, 0 растра); иначе PNG
+    w x h base64 в масштабе pxmm."""
     h, w = warped.shape[:2]
+    k = pxmm / 10.0
     mask = np.zeros((h, w), np.uint8)
     for l in lines:
-        x0 = int(max(0, (l["x_mm"] - l["w_mm"] / 2) * PX_PER_MM)) - 6
-        y0 = int(max(0, (l["y_mm"] - l["h_mm"] / 2) * PX_PER_MM)) - 6
-        x1 = int(min(w, (l["x_mm"] + l["w_mm"] / 2) * PX_PER_MM)) + 6
-        y1 = int(min(h, (l["y_mm"] + l["h_mm"] / 2) * PX_PER_MM)) + 6
+        x0 = int(max(0, (l["x_mm"] - l["w_mm"] / 2) * pxmm)) - int(6 * k)
+        y0 = int(max(0, (l["y_mm"] - l["h_mm"] / 2) * pxmm)) - int(6 * k)
+        x1 = int(min(w, (l["x_mm"] + l["w_mm"] / 2) * pxmm)) + int(6 * k)
+        y1 = int(min(h, (l["y_mm"] + l["h_mm"] / 2) * pxmm)) + int(6 * k)
         mask[max(0, y0):y1, max(0, x0):x1] = 1
     for q in qrs:
-        cv2.rectangle(mask, (q["x0"] - 4, q["y0"] - 4),
-                      (q["x1"] + 4, q["y1"] + 4), 1, -1)
+        cv2.rectangle(mask, (int(q["x0"] * k) - int(4 * k),
+                             int(q["y0"] * k) - int(4 * k)),
+                      (int(q["x1"] * k) + int(4 * k),
+                       int(q["y1"] * k) + int(4 * k)), 1, -1)
     gray = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
-    diff = cv2.absdiff(gray, cv2.GaussianBlur(gray, (51, 51), 0))
+    kk = int(51 * k)
+    if kk % 2 == 0:
+        kk += 1
+    diff = cv2.absdiff(gray, cv2.GaussianBlur(gray, (kk, kk), 0))
     _, ink = cv2.threshold(diff, 25, 255, cv2.THRESH_BINARY)
-    ink = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    ink = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((int(2 * k) + 1,) * 2, np.uint8))
     n, labels, stats, _ = cv2.connectedComponentsWithStats(ink, 8)
     area = h * w
     for i in range(1, n):
         if 0.003 * area < stats[i, cv2.CC_STAT_AREA] < 0.20 * area:
             mask[labels == i] = 1
-    mask = cv2.dilate(mask, np.ones((5, 5), np.uint8))
+    mask = cv2.dilate(mask, np.ones((int(4 * k) + 1,) * 2, np.uint8))
     flat = True
     unmask = mask == 0
     if unmask.sum() < 0.05 * area:  # sample <5% — не гадаем, считаем текстурой
@@ -725,7 +746,7 @@ def extract_bg(warped, lines, qrs):
             flat = False
     if flat:
         return True, ""
-    bg = cv2.inpaint(warped, mask, 7, cv2.INPAINT_TELEA)
+    bg = cv2.inpaint(warped, mask, int(7 * k), cv2.INPAINT_TELEA)
     ok, buf = cv2.imencode(".png", bg)
     if not ok:
         return True, ""  # сбой энкода — фолбэк на плоский цвет
@@ -754,7 +775,13 @@ def parse_card(img, quads=None, tesseract=None, log=print):
         warped = warp_card(img, q)
         qrs = decode_qrs(warped)
         lines = ocr_lines(warped, tesseract, qrs)
-        _flat, png_b64 = extract_bg(warped, lines, qrs)
+        # v1.2.2: исходник >=15 px/мм — фон извлекаем в 2x (1920x1120, 508 DPI):
+        # иначе 960x560 (254 DPI) на экранах 125–150% превью мазнится
+        qw = cv2.boundingRect(np.asarray(q, np.int32))[2]
+        if qw / 96.0 >= 15:
+            _flat, png_b64 = extract_bg(warp_card(img, q, pxmm=20), lines, qrs, pxmm=20)
+        else:
+            _flat, png_b64 = extract_bg(warped, lines, qrs)
         cards.append({"w": warped, "qrs": qrs, "lines": lines,
                       "bg_b64": ("data:image/png;base64," + png_b64) if png_b64 else "",
                       "x": float(np.asarray(q)[:, 0].mean())})
@@ -819,6 +846,7 @@ def parse_card(img, quads=None, tesseract=None, log=print):
                      phone=b_fields.get("phone", ""),
                      email=b_fields.get("email", ""),
                      address=b_fields.get("address", ""),
+                     url=b_fields.get("url", ""),
                      qr_ig=q_report["qr_ig"] or "stub:instagram",
                      qr_tg=q_report["qr_tg"] or "stub:telegram",
                      bg_image=by_side.get("back", {}).get("bg_b64", ""))
@@ -827,8 +855,10 @@ def parse_card(img, quads=None, tesseract=None, log=print):
     # стиль + раскладка: считаем ДО записи в card.layout (block_rects чистые)
     offs = {}
     for side, placed in (("front", f_placed), ("back", b_placed)):
-        if side == "back":  # имя блока на обороте в шаблоне — "bname"
-            placed = {("bname" if k == "name" else k): v for k, v in placed.items()}
+        if side == "back":  # имена блоков на обороте в шаблоне — "bname"/"burl"
+            placed = {("bname" if k == "name"
+                       else "burl" if k == "url" else k): v
+                      for k, v in placed.items()}
         for bid, st in ((bid, {"size": _style_size(ln)}) for bid, ln in placed.items()
                         if bid not in ("services_left", "services_right")):
             card.style.setdefault(bid, {}).update(st)
@@ -839,7 +869,8 @@ def parse_card(img, quads=None, tesseract=None, log=print):
 
     placed_report = []
     for side, fld in (("front", f_fields), ("back", b_fields)):
-        for bid in ("name", "title", "slogan", "header", "role", "phone", "email", "address"):
+        for bid in ("name", "title", "slogan", "header", "role", "phone",
+                    "email", "address", "url"):
             if fld.get(bid):
                 placed_report.append(f"{side}.{bid}: {fld[bid]}")
         for bid in ("services_left", "services_right"):

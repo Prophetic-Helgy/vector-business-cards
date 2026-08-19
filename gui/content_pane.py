@@ -32,6 +32,7 @@ STYLE_ROWS = [
     ("phone", "srow.phone"),
     ("email", "srow.email"),
     ("address", "srow.address"),
+    ("burl", "srow.burl"),
 ]
 
 
@@ -179,6 +180,7 @@ class ContentPane(QWidget):
         self.e_bphone = QLineEdit()
         self.e_bemail = QLineEdit()
         self.e_baddress = QLineEdit()
+        self.e_burl = QLineEdit()
         self.e_qrig = QLineEdit()
         self.e_qrtg = QLineEdit()
         self.e_sleft = QPlainTextEdit(); self.e_sleft.setFixedHeight(120)
@@ -188,6 +190,7 @@ class ContentPane(QWidget):
                             ("f.svc_right", self.e_sright), ("f.role", self.e_brole),
                             ("f.name", self.e_bname), ("f.phone", self.e_bphone),
                             ("f.email", self.e_bemail), ("f.address", self.e_baddress),
+                            ("f.burl", self.e_burl),
                             ("f.qr_ig", self.e_qrig), ("f.qr_tg", self.e_qrtg)):
             lb = QLabel(i18n.tr(fkey))
             self._bl_lbls.append((fkey, lb))
@@ -203,7 +206,8 @@ class ContentPane(QWidget):
         self._fields = (self.e_trim_w, self.e_trim_h, self.e_bleed, self.e_corner,
                         self.e_fname, self.e_ftitle, self.e_fslogan,
                         self.e_bheader, self.e_sleft, self.e_sright, self.e_brole, self.e_bname,
-                        self.e_bphone, self.e_bemail, self.e_baddress, self.e_qrig, self.e_qrtg)
+                        self.e_bphone, self.e_bemail, self.e_baddress, self.e_burl,
+                        self.e_qrig, self.e_qrtg)
         for w in self._fields:
             w.textChanged.connect(self.changed.emit)
 
@@ -382,6 +386,7 @@ class ContentPane(QWidget):
                               phone=self.e_bphone.text(),
                               email=self.e_bemail.text(),
                               address=self.e_baddress.text(),
+                              url=self.e_burl.text(),
                               qr_ig=self.e_qrig.text(), qr_tg=self.e_qrtg.text(),
                               bg_image=self._bg_b64["back"]
                               if self._bg_chk["back"].isChecked() else "")
@@ -433,6 +438,7 @@ class ContentPane(QWidget):
         self.e_bphone.setText(card.back.phone)
         self.e_bemail.setText(card.back.email)
         self.e_baddress.setText(card.back.address)
+        self.e_burl.setText(card.back.url)
         self.e_qrig.setText(card.back.qr_ig)
         self.e_qrtg.setText(card.back.qr_tg)
         for w in self._fields:
