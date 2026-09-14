@@ -8,7 +8,8 @@
 (адаптивный DPI + кнопка «Вектор»), форма (группа «Стиль текста»), раскладка:
 apply_snaps (unit) + E2E-драги со снапом + reset + round-trip layout,
 QR-рама: регрессия стирания старого места при драге (AA-гало QSvgRenderer),
-i18n: 9 языков, смена языка, RTL, сохранение state.
+i18n: 9 языков, смена языка, RTL, сохранение state,
+флаер: формат-переключатель, форма, автораскладка, экспорт PDF+аудит+QR+CMYK.
 Скриншоты — в test_shots/ (путь каждого — в лог).
 Exit 0 — всё зелёное, 1 — есть FAIL.
 """
@@ -752,7 +753,7 @@ def main():
     print("[21] i18n: 9 языков, смена языка, RTL, сохранение state")
     ru_keys = set(i18n._STR["ru"])
     check("полнота ключей: 9 локалей = ru",
-          len(ru_keys) == 119 and all(set(d) == ru_keys for d in i18n._STR.values()),
+          len(ru_keys) == 144 and all(set(d) == ru_keys for d in i18n._STR.values()),
           str({c: len(d) for c, d in i18n._STR.items()}))
     check("ru по умолчанию", i18n.current() == "ru")
     check("ru: кнопка «Открыть макет из картинки» в 2 строки",
@@ -1032,19 +1033,31 @@ def main():
                 check("img1: front.bg_image != '' (градиент)",
                       card24.front.bg_image != "", "пусто")
 
+            # Ожидания по реальным фото — PII, в репозиторий не кладётся:
+            # expected_regression.json лежит рядом с фото (папка в .gitignore).
+            # Нет фикстура — контентные проверки v1/v2 пропускаются.
+            import json as _json
+            xp = os.path.join(TDIR24, "expected_regression.json")
+            exp24 = _json.load(open(xp, encoding="utf-8")) if os.path.exists(xp) else {}
+            if not exp24 and any(t in ("v1", "v2") for t, _c, _r in parsed24):
+                print("  фикстур expected_regression.json нет — v1/v2 контентные "
+                      "проверки пропущены")
+
             for tag, card24, rep24 in parsed24:  # v1: крем, flat, услуги чистые
-                if tag != "v1":
+                if tag != "v1" or "v1" not in exp24:
                     continue
-                check("v1: front.name — Karina",
-                      _has24(card24.front.name, "karina"), card24.front.name)
-                check("v1: front.title — врач/дерматолог",
-                      _has24(card24.front.title, "врач", "дерматолог"),
+                e = exp24["v1"]
+                check("v1: front.name (фикстур)",
+                      _has24(card24.front.name, *e["front_name_any"]),
+                      card24.front.name)
+                check("v1: front.title (фикстур)",
+                      _has24(card24.front.title, *e["front_title_any"]),
                       card24.front.title)
-                check("v1: front.slogan — молод/красот",
-                      _has24(card24.front.slogan, "молод", "красот"),
+                check("v1: front.slogan (фикстур)",
+                      _has24(card24.front.slogan, *e["front_slogan_any"]),
                       card24.front.slogan)
-                check("v1: back.name — Карина/Karina",
-                      _has24(card24.back.name, "карина", "karina"),
+                check("v1: back.name (фикстур)",
+                      _has24(card24.back.name, *e["back_name_any"]),
                       card24.back.name)
                 check("v1: back.role != name",
                       card24.back.role.lower() != card24.back.name.lower(),
@@ -1052,26 +1065,28 @@ def main():
                 svc24 = " ".join(card24.back.services_left
                                  + card24.back.services_right).lower()
                 check("v1: услуги без имени/роли",
-                      "карина" not in svc24 and "kocmet" not in svc24, svc24)
-                check("v1: back.phone 551 без '@'",
-                      "551" in card24.back.phone
+                      all(f not in svc24 for f in e["services_forbid"]), svc24)
+                check("v1: back.phone (фикстур) без '@'",
+                      e["back_phone_sub"] in card24.back.phone
                       and not card24.back.phone.lstrip().startswith("@"),
                       card24.back.phone)
-                check("v1: back.header — эстетическ",
-                      _has24(card24.back.header, "эстетическ"),
+                check("v1: back.header (фикстур)",
+                      _has24(card24.back.header, *e["back_header_any"]),
                       card24.back.header)
                 check("v1: front.bg_image == '' (плоский крем)",
                       card24.front.bg_image == "",
                       str(len(card24.front.bg_image)))
 
             for tag, card24, rep24 in parsed24:  # v2: дерево + цветные QR
-                if tag != "v2":
+                if tag != "v2" or "v2" not in exp24:
                     continue
-                check("v2: back.name — karina без '='",
-                      _has24(card24.back.name, "karina")
+                e = exp24["v2"]
+                check("v2: back.name (фикстур) без '='",
+                      _has24(card24.back.name, *e["back_name_any"])
                       and "=" not in card24.back.name, card24.back.name)
-                check("v2: back.role — косметолог",
-                      _has24(card24.back.role, "косметолог"), card24.back.role)
+                check("v2: back.role (фикстур)",
+                      _has24(card24.back.role, *e["back_role_any"]),
+                      card24.back.role)
                 check("v2: front.bg_image != '' (дерево)",
                       card24.front.bg_image != "", "пусто")
                 nqr24 = sum(1 for u in (card24.back.qr_ig, card24.back.qr_tg)
@@ -1086,6 +1101,71 @@ def main():
                 else:
                     print(f"  [warn] v2: QR декодировано {nqr24}/2 — "
                           f"{card24.back.qr_ig!r} / {card24.back.qr_tg!r}")
+
+    print("[25] Флаер: формат, форма, автораскладка, экспорт (PDF+аудит+QR+CMYK)")
+    from core import flyer_model as fm
+    from gui.flyer_pane import FlyerPane
+    win.new_flyer()
+    f0 = win.current_card()
+    check("новый флаер: тип Flyer", isinstance(f0, fm.Flyer), type(f0).__name__)
+    check("новый флаер: форма FlyerPane активна",
+          isinstance(win._pane(), FlyerPane) and win._panes.currentIndex() == 1)
+    check("новый флаер: редактор раскладки скрыт",
+          not win._preview._blayout.isVisibleTo(win._preview))
+    win.load_sample()
+    fs = win.current_card()
+    check("сэмпл флаера загружен", fs.back.brand and fs.front.hero, repr(fs.front.hero))
+    check("форма: бренд в поле", win._flyer.e_brand.text() == fs.back.brand,
+          win._flyer.e_brand.text())
+    check("форма: прайс строками", fs.back.price_rows and "\t" in fs.back.price_rows[0],
+          repr(fs.back.price_rows[:2]))
+    check("QR-заглушки флаера", fs.back.qr_ig.startswith("stub:")
+          and fs.back.qr_tg.startswith("stub:"))
+    # round-trip формы: flyer() == сэмпл по ключевым полям
+    fb = win._flyer.flyer()
+    check("форма->модель: round-trip",
+          fb.back.brand == fs.back.brand and fb.front.hero == fs.front.hero
+          and fb.back.price_rows == fs.back.price_rows
+          and fb.spec.trim_w == fs.spec.trim_w and fb.palette.sale == fs.palette.sale)
+    # undo/redo раскладки у флаера нет
+    check("раскладки нет: has_undo False", not win._flyer.has_undo())
+    tabs.setCurrentIndex(1)
+    app.processEvents()
+    shot(win._preview, "flyer_preview.png")
+    tabs.setCurrentIndex(2)
+    app.processEvents()
+    shot(win._flyer, "flyer_form.png")
+
+    if chrome:
+        wkr = ExportWorker(win.current_card(), do_pdf=True, do_zip=False,
+                           curves=True, do_cmyk=True)
+        res, lines = run_worker(wkr)
+        check("флаер: экспорт завершён", res["ok"], str(res["path"]))
+        audit_lines = [l for l in lines if ".pdf:" in l]
+        check("флаер: front.pdf OK (кривые, ≤3 растра)",
+              any("front.pdf: OK" in l for l in audit_lines), "\n".join(audit_lines))
+        check("флаер: back.pdf OK", any("back.pdf: OK" in l for l in audit_lines),
+              "\n".join(audit_lines))
+        check("флаер: both.pdf OK (2 стр.)",
+              any("both.pdf: OK" in l and "стр=2" in l for l in audit_lines),
+              "\n".join(audit_lines))
+        check("флаер: QR (заглушки нерабочие) — проверка зелёная",
+              any("QR: OK" in l for l in lines), "\n".join(lines[-6:]))
+        outd = res["path"]
+        if config.find_gs():
+            check("флаер: CMYK-файл создан",
+                  os.path.isfile(os.path.join(outd, "both_sides_cmyk.pdf")), outd)
+        else:
+            check("флаер: без Ghostscript — подсказка в логе",
+                  any("Ghostscript" in l for l in lines), "\n".join(lines[-6:]))
+    else:
+        print("  Chrome не найден — экспорт флаера пропущен")
+
+    # возврат к визитке: классический путь не затронут
+    win.new_card()
+    check("назад к визитке: тип Card", isinstance(win.current_card(), cm.Card))
+    check("назад к визитке: редактор раскладки виден",
+          win._preview._blayout.isVisibleTo(win._preview))
 
     win.close()
     print()

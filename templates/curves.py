@@ -83,6 +83,18 @@ def _glyph_path(s, x, y, fam, size, wght, style, anchor="start", ls=0.0, length=
     return _round4("".join(parts))
 
 
+def text_width(s, fam, size, wght=400, style="normal", ls=0.0):
+    """Натуральная ширина строки, мм — та же математика advances, что в
+    _glyph_path (автоподгонка кегля и переносы во «Флаере»)."""
+    font = _load_font(fam, style, wght)
+    upm = font["head"].unitsPerEm
+    sc = size / upm
+    cmap = font.getBestCmap()
+    hmtx = font["hmtx"]
+    w = sum(hmtx[n][0] * sc for n in (cmap.get(ord(c)) for c in s) if n)
+    return w + ls * max(len(s) - 1, 0)
+
+
 def _text_el(s, x, y, fam, size, fill, anchor, ls, weight, length, op, style):
     d = _glyph_path(s, x, y, fam, size, weight, style, anchor, ls, length)
     if not d:

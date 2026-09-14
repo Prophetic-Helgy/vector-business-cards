@@ -117,6 +117,14 @@ class PreviewPane(QWidget):
         lay.addLayout(bar)
         lay.addWidget(self._stack, 1)
 
+    def set_layout_enabled(self, on):
+        """Флаер верстается автоматически — редактор раскладки скрывается
+        (и снимается, если был открыт: холст должен вернуться на холст)."""
+        if not on and self._blayout.isChecked():
+            self._blayout.setChecked(False)
+        self._blayout.setVisible(on)
+        self._breset.setVisible(on)
+
     def set_theme(self, dark):
         """Холсты (превью + редактор) в светлом/тёмном фоне; сама карта — нет."""
         st = theme.CANVAS_DARK if dark else theme.CANVAS_LIGHT

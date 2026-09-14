@@ -192,6 +192,94 @@ def run_selftest():
             fail(f"Распознавание: {e}")
             traceback.print_exc()
 
+    # [5] Флаер: sample -> кривые SVG -> Chrome PDF -> аудит -> QR -> CMYK
+    from core import flyer_model, ghostscript
+    from templates import flyer as flyer_tpl
+    print("[5] Флаер: sample -> SVG (кривые) -> PDF -> verify -> QR")
+    try:
+        fl = flyer_model.load_sample_flyer()
+        ffw, tfh = fl.spec.field_w, fl.spec.field_h
+        ffront = flyer_tpl.build_front(fl, guides=False)
+        fback, qr_centers = flyer_tpl.build_back(fl, guides=False)
+        for name, svg in (("front", ffront), ("back", fback)):
+            if "<text" in svg:
+                fail(f"флаер {name}.svg: остался живой <text>")
+            else:
+                okxml, err = verify.check_svg_xml(svg)
+                if okxml:
+                    print(f"  флаер {name}.svg XML ok ({len(svg)} байт, без <text>)")
+                else:
+                    fail(f"флаер {name}.svg XML: {err}")
+
+        if not chrome:
+            print("  Chrome нет — PDF-шаг флейера пропущен")
+        else:
+            fout = config.ensure_out("selftest_flyer")
+            ffp = os.path.join(fout, "front.pdf")
+            fbp = os.path.join(fout, "back.pdf")
+            fboth = os.path.join(fout, "both_sides.pdf")
+            pdf_export.print_to_pdf(pdf_export.wrap_html(ffront, ffw, tfh), ffp, chrome)
+            pdf_export.print_to_pdf(pdf_export.wrap_html(fback, ffw, tfh), fbp, chrome)
+            pdf_export.merge_both(ffp, fbp, fboth)
+            print(f"  флаер PDF -> {fout} (поле {ffw:g}x{tfh:g} мм)")
+
+            # фон: растр (фото) или 0 (фолбэк-градиент в кривых); Chrome
+            # намеренно растровит фото-фон и «стекло» — бюджет 3 на сторону
+            def bg_ok(side):
+                return bool(getattr(fl, side).photo)
+            for name, p, has_bg in (("front", ffp, bg_ok("front")),
+                                    ("back", fbp, bg_ok("back")),
+                                    ("both", fboth, bg_ok("front") or bg_ok("back"))):
+                a = verify.audit_pdf(p, ffw, tfh, bg_raster=has_bg)
+                okc = (a["raster"] <= 3 and not a["fonts"] and a["text_chars"] == 0)
+                if not (okc and a["ok_size"]):
+                    fail(f"флаер {name}.pdf: растр={a['raster']} шрифты={len(a['fonts'])} "
+                         f"текст={a['text_chars']}симв размер={a['page_pt']}")
+                else:
+                    print(f"  флаер {name}.pdf: стр={a['pages']} растр={a['raster']} "
+                          f"шрифты=0 текст=0 размер {a['page_pt'][0]}pt ok")
+                if name == "both" and a["pages"] != 2:
+                    fail(f"флаер both_sides.pdf: стр={a['pages']}, ожидалось 2")
+
+            print("  QR-флаер: заглушки не декодируются, реальные URL декодируются")
+            found = verify.decode_qr_regions(fbp, qr_centers, dpi=600)
+            if any(f is not None for f in found):
+                fail(f"флаер: stub-QR декодировались: {found}")
+            else:
+                print(f"  stub -> {found} ok (нерабочие)")
+            import dataclasses
+            rfl = dataclasses.replace(fl, back=dataclasses.replace(
+                fl.back, qr_ig="https://example.com/vbk-instagram",
+                qr_tg="https://example.com/vbk-telegram"))
+            rsvg, rcenters = flyer_tpl.build_back(rfl, guides=False)
+            rbp = os.path.join(fout, "back_real.pdf")
+            pdf_export.print_to_pdf(pdf_export.wrap_html(rsvg, ffw, tfh), rbp, chrome)
+            real = verify.decode_qr_regions(rbp, rcenters, dpi=600)
+            if real != [rfl.back.qr_ig, rfl.back.qr_tg]:
+                fail(f"флаер: реальные QR не декодированы: {real}")
+            else:
+                print(f"  real -> {real[0]!r} / {real[1]!r} ok")
+
+            gs = config.find_gs()
+            if not gs:
+                print("  Ghostscript не найден — CMYK-шаг пропущен "
+                      "(winget install ArtifexSoftware.GhostScript)")
+            else:
+                cmyk = os.path.join(fout, "both_sides_cmyk.pdf")
+                if not ghostscript.to_cmyk(fboth, cmyk, gs=gs, log=lambda m: None):
+                    fail("флаер: to_cmyk вернул False при найденном Ghostscript")
+                else:
+                    a = verify.audit_pdf(cmyk, ffw, tfh, bg_raster=True)
+                    if a["pages"] != 2 or not a["ok_size"]:
+                        fail(f"флаер CMYK: pages={a['pages']} size={a['page_pt']}")
+                    else:
+                        print(f"  CMYK ok: {os.path.basename(cmyk)}, "
+                              f"размер {a['page_pt'][0]}pt")
+    except Exception as e:
+        import traceback
+        fail(f"Флаер: {e}")
+        traceback.print_exc()
+
     print("== RESULT: " + ("PASS" if ok else "FAIL") + " ==")
     return 0 if ok else 1
 
@@ -214,8 +302,25 @@ def run_smoke():
     assert "Услуга" in back, "back: контент не в SVG"
     okxml, err = verify.check_svg_xml(front)
     assert okxml, f"smoke front SVG XML: {err}"
+
+    # флаер: формат-переключатель + автораскладка + валидные SVG
+    from core import flyer_model
+    from templates import flyer as flyer_tpl
+    win.new_flyer()
+    win.load_card(flyer_model.load_sample_flyer())
+    assert isinstance(win.current_card(), flyer_model.Flyer), "flyer: тип карточки"
+    assert not win._preview._blayout.isVisibleTo(win._preview), \
+        "flyer: редактор раскладки должен быть скрыт"
+    fsvg = flyer_tpl.build_front(win.current_card())
+    bsvg, _ = flyer_tpl.build_back(win.current_card())
+    okxml, err = verify.check_svg_xml(fsvg)
+    assert okxml, f"smoke flyer front SVG XML: {err}"
+    okxml, err = verify.check_svg_xml(bsvg)
+    assert okxml, f"smoke flyer back SVG XML: {err}"
+    win.new_card()
+    assert isinstance(win.current_card(), card_model.Card), "card: возврат к визитке"
     win.close()
-    print("== smoke: PASS (MainApp построен, sample собран, SVG валиден) ==")
+    print("== smoke: PASS (MainApp, sample-визитка, sample-флаер, SVG валидны) ==")
     return 0
 
 

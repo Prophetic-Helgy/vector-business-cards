@@ -11,15 +11,16 @@ from PyQt6.QtGui import QAction, QFont, QIcon, QPixmap
 from PyQt6.QtWidgets import (QMainWindow, QTabWidget, QSplitter, QVBoxLayout,
                              QHBoxLayout, QPushButton, QCheckBox, QPlainTextEdit,
                              QFileDialog, QMessageBox, QApplication, QWidget,
-                             QLineEdit, QTextEdit, QComboBox)
+                             QLineEdit, QTextEdit, QComboBox, QStackedWidget)
 
 import config
 import i18n
-from core import card_model, fonts
-from templates import classic
+from core import card_model, fonts, flyer_model
+from templates import classic, flyer as flyer_tpl
 from gui import theme
 from gui.image_pane import ImagePane
 from gui.content_pane import ContentPane
+from gui.flyer_pane import FlyerPane
 from gui.preview_pane import PreviewPane
 from gui.export_worker import ExportWorker
 from gui.parse_worker import ParseWorker
@@ -36,15 +37,20 @@ class MainApp(QMainWindow):
         self._parse_worker = None
         self._last_out = None
         self._pdf_side = "front"
+        self._fmt = "card"          # "card" | "flyer" — текущий формат документа
 
         self._tabs = QTabWidget()
         self._image = ImagePane()
         self._content = ContentPane()
+        self._flyer = FlyerPane()
         self._preview = PreviewPane()
 
-        # Вкладка 2: форма + живое превью
+        # Вкладка 2: форма (визитка <-> флаер) + живое превью
+        self._panes = QStackedWidget()
+        self._panes.addWidget(self._content)   # index 0
+        self._panes.addWidget(self._flyer)     # index 1
         split = QSplitter(Qt.Orientation.Horizontal)
-        split.addWidget(self._content)
+        split.addWidget(self._panes)
         split.addWidget(self._preview)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
@@ -61,14 +67,19 @@ class MainApp(QMainWindow):
         # связи
         self._content.changed.connect(self._refresh_preview)
         self._content.changed.connect(self._sync_undo_redo)
+        self._flyer.changed.connect(self._refresh_preview)
         self._image.logo_traced.connect(self._on_logo_traced)
-        self._image.color_picked.connect(self._content.set_color)
+        self._image.color_picked.connect(self._on_color_picked)
         self._image.recognize_requested.connect(self._recognize)
         self._preview.pdf_preview_requested.connect(self._preview_as_pdf)
         self._preview.offset_committed.connect(self._content.set_layout_offset)
         self._preview.layout_reset_requested.connect(
             lambda: self._content.reset_layout(self._preview.current_side()))
         self._refresh_preview()
+
+    def _pane(self):
+        """Активная форма — по текущему формату документа."""
+        return self._flyer if self._fmt == "flyer" else self._content
 
     # --- вкладки / меню ---
     def _build_export_tab(self):
@@ -95,6 +106,8 @@ class MainApp(QMainWindow):
         self.cb_curves = QCheckBox(i18n.tr("ex.curves"))
         self.cb_curves.setChecked(True)
         lay.addWidget(self.cb_curves)
+        self.cb_cmyk = QCheckBox(i18n.tr("ex.cmyk"))
+        lay.addWidget(self.cb_cmyk)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         f = QFont("Consolas")
@@ -130,6 +143,10 @@ class MainApp(QMainWindow):
         cl.addWidget(self.cb_lang)
         bar.setCornerWidget(corner, Qt.Corner.TopRightCorner)
         self._m_file = bar.addMenu(i18n.tr("menu.file"))
+        self.a_new_card = QAction(i18n.tr("m.new_card"), self)
+        self.a_new_card.triggered.connect(self.new_card)
+        self.a_new_flyer = QAction(i18n.tr("m.new_flyer"), self)
+        self.a_new_flyer.triggered.connect(self.new_flyer)
         self.a_open = QAction(i18n.tr("m.open"), self)
         self.a_open.setShortcut("Ctrl+O")
         self.a_open.triggered.connect(self.open_project)
@@ -138,6 +155,9 @@ class MainApp(QMainWindow):
         self.a_save.triggered.connect(self.save_project)
         self.a_sample = QAction(i18n.tr("m.sample"), self)
         self.a_sample.triggered.connect(self.load_sample)
+        self._m_file.addAction(self.a_new_card)
+        self._m_file.addAction(self.a_new_flyer)
+        self._m_file.addSeparator()
         self._m_file.addAction(self.a_open)
         self._m_file.addAction(self.a_save)
         self._m_file.addAction(self.a_sample)
@@ -187,6 +207,8 @@ class MainApp(QMainWindow):
         self._tabs.setTabText(2, i18n.tr("tab.export"))
         self._m_file.setTitle(i18n.tr("menu.file"))
         self._m_edit.setTitle(i18n.tr("menu.edit"))
+        self.a_new_card.setText(i18n.tr("m.new_card"))
+        self.a_new_flyer.setText(i18n.tr("m.new_flyer"))
         self.a_open.setText(i18n.tr("m.open"))
         self.a_save.setText(i18n.tr("m.save"))
         self.a_sample.setText(i18n.tr("m.sample"))
@@ -200,13 +222,17 @@ class MainApp(QMainWindow):
         self.b_export.setText(i18n.tr("ex.export"))
         self.b_open.setText(i18n.tr("ex.open"))
         self.cb_curves.setText(i18n.tr("ex.curves"))
+        self.cb_cmyk.setText(i18n.tr("ex.cmyk"))
         self._image.retranslate()
         self._content.retranslate()
+        self._flyer.retranslate()
         self._preview.retranslate()
 
     def _sync_undo_redo(self):
-        self.a_undo.setEnabled(self._content.has_undo())
-        self.a_redo.setEnabled(self._content.has_redo())
+        # у флаера раскладки нет — undo/redo только для текстовых полей (Qt сам)
+        p = self._pane()
+        self.a_undo.setEnabled(p.has_undo())
+        self.a_redo.setEnabled(p.has_redo())
 
     def _text_field_under_focus(self):
         fw = QApplication.focusWidget()
@@ -217,14 +243,14 @@ class MainApp(QMainWindow):
         if fw is not None and fw.isUndoAvailable():
             fw.undo()  # отмена набора текста — раскладка не трогается
         else:
-            self._content.undo()
+            self._pane().undo()
 
     def _on_redo(self):
         fw = self._text_field_under_focus()
         if fw is not None and fw.isRedoAvailable():
             fw.redo()
         else:
-            self._content.redo()
+            self._pane().redo()
 
     def _set_logo(self, bar):
         """Единственное лого — иконка окна (тайтл-бар + панель задач).
@@ -236,22 +262,48 @@ class MainApp(QMainWindow):
 
     # --- публичное API (run.py --smoke) ---
     def current_card(self):
-        return self._content.card()
+        """Модель текущего документа: Card или Flyer (по формату)."""
+        return self._flyer.flyer() if self._fmt == "flyer" else self._content.card()
 
     def load_card(self, card):
-        self._content.apply_card(card)
+        """Загрузить документ любого формата (Card | Flyer); переключает форму."""
+        is_flyer = isinstance(card, flyer_model.Flyer)
+        self._fmt = "flyer" if is_flyer else "card"
+        self._panes.setCurrentIndex(1 if is_flyer else 0)
+        # редактор раскладки — только визитке (флаер верстается автоматически)
+        self._preview.set_layout_enabled(not is_flyer)
+        if is_flyer:
+            self._flyer.apply_flyer(card)
+        else:
+            self._content.apply_card(card)
+        self._sync_undo_redo()
         self._refresh_preview()
 
+    def new_card(self):
+        self.load_card(card_model.Card())
+        self.statusBar().showMessage(i18n.tr("st.ready"))
+
+    def new_flyer(self):
+        self.load_card(flyer_model.Flyer())
+        self.statusBar().showMessage(i18n.tr("st.ready"))
+
     def load_sample(self):
-        self.load_card(card_model.load_sample())
+        if self._fmt == "flyer":
+            self.load_card(flyer_model.load_sample_flyer())
+        else:
+            self.load_card(card_model.load_sample())
         self.statusBar().showMessage(i18n.tr("st.sample"))
 
     # --- превью ---
     def _refresh_preview(self):
-        card = self._content.card()
+        card = self.current_card()
         try:
-            front = classic.build_front(card, guides=False)
-            back = classic.build_back(card, guides=False)
+            if self._fmt == "flyer":
+                front = flyer_tpl.build_front(card, guides=False)
+                back, _ = flyer_tpl.build_back(card, guides=False)
+            else:
+                front = classic.build_front(card, guides=False)
+                back = classic.build_back(card, guides=False)
         except Exception as e:
             # Например, URL QR длиннее лимита segno: не роняем GUI, показываем причину.
             self.statusBar().showMessage(i18n.tr("st.svg_err", e=e))
@@ -260,8 +312,12 @@ class MainApp(QMainWindow):
         self._preview.set_card(card)
 
     def _on_logo_traced(self, d, w, h):
-        self._content.set_logo(d, w, h)
-        self.statusBar().showMessage(i18n.tr("st.logo"))
+        self._pane().set_logo(d, w, h)
+        self.statusBar().showMessage(i18n.tr("st.logo_flyer") if self._fmt == "flyer"
+                                     else i18n.tr("st.logo"))
+
+    def _on_color_picked(self, key, hexv):
+        self._pane().set_color(key, hexv)
 
     # --- распознавание макета (v1.2) ---
     def _recognize(self):
@@ -334,11 +390,12 @@ class MainApp(QMainWindow):
     def do_export(self):
         if self._worker is not None and self._worker.isRunning():
             return
-        card = self._content.card()
+        card = self.current_card()
         worker = ExportWorker(card,
                               do_pdf=self.cb_pdf.isChecked(),
                               do_zip=self.cb_zip.isChecked(),
-                              curves=self.cb_curves.isChecked())
+                              curves=self.cb_curves.isChecked(),
+                              do_cmyk=self.cb_cmyk.isChecked())
         self._worker = worker
         worker.log.connect(self._worker_log)
         worker.done.connect(self._worker_done)
@@ -349,7 +406,7 @@ class MainApp(QMainWindow):
     def _preview_as_pdf(self):
         if self._worker is not None and self._worker.isRunning():
             return
-        card = self._content.card()
+        card = self.current_card()
         side = self._preview.current_side()
         self._pdf_side = side
         # Адаптивный DPI: рендер в точечном размере холста экрана — без пикселей.
@@ -389,7 +446,11 @@ class MainApp(QMainWindow):
         if not path:
             return
         try:
-            self.load_card(card_model.Card.load(path))
+            # формат проекта — по ключу "format" в JSON (нет => визитка)
+            if flyer_model.detect_format(path) == "flyer":
+                self.load_card(flyer_model.Flyer.load(path))
+            else:
+                self.load_card(card_model.Card.load(path))
             self.statusBar().showMessage(
                 i18n.tr("st.project", name=os.path.basename(path)))
         except Exception as e:

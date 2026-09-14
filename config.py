@@ -5,6 +5,7 @@ Frozen (PyInstaller): read-only-ресурсы (samples/) — из бандля 
 writable-каталог out/ — рядом с exe (бандль при запуске распаковывается
 во временную папку и чистится).
 """
+import glob
 import os
 import sys
 
@@ -28,6 +29,11 @@ LOGO_PATH = os.path.join(BUNDLE_ROOT, "лого.jpg")
 # Нейтральная векторная эмблема (заглушка логотипа в обезличенном примере)
 SAMPLE_LOGO_SVG = os.path.join(SAMPLES_DIR, "placeholder_logo.svg")
 SAMPLE_CARD_JSON = os.path.join(SAMPLES_DIR, "sample_card.json")
+# Обезличенный пример флаера + сгенерированные фото-фоны (могут отсутствовать —
+# макет умеет фолбэк-фон без фото)
+SAMPLE_FLYER_JSON = os.path.join(SAMPLES_DIR, "sample_flyer.json")
+SAMPLE_FLYER_FRONT_JPG = os.path.join(SAMPLES_DIR, "flyer_front.jpg")
+SAMPLE_FLYER_BACK_JPG = os.path.join(SAMPLES_DIR, "flyer_back.jpg")
 
 # --- Chrome / Edge (для headless print-to-PDF). Путь можно переопределить в GUI. ---
 CHROME_CANDIDATES = [
@@ -49,6 +55,31 @@ def find_chrome():
         if p and os.path.exists(p):
             return p
     return None
+
+
+# --- Ghostscript (PDF -> CMYK при экспорте). Путь можно переопределить в GUI. ---
+def gs_candidates():
+    cands = []
+    for base in (os.environ.get("PROGRAMFILES", ""),
+                 os.environ.get("PROGRAMFILES(X86)", "")):
+        if base:
+            cands += glob.glob(os.path.join(base, "gs", "gs*", "bin", "gswin64c.exe"))
+    la = os.environ.get("LOCALAPPDATA", "")
+    if la:
+        cands += glob.glob(os.path.join(la, "Programs", "gs", "gs*", "bin", "gswin64c.exe"))
+    cands += glob.glob(os.path.expanduser(os.path.join("~", "Tools", "gs", "bin", "gswin64c.exe")))
+    # бандл: gs/ рядом с приложением (frozen)
+    cands.append(os.path.join(BUNDLE_ROOT, "gs", "bin", "gswin64c.exe"))
+    return cands
+
+
+def find_gs():
+    """Возвращает путь к gswin64c.exe (кандидаты -> PATH), либо None."""
+    for p in gs_candidates():
+        if p and os.path.exists(p):
+            return p
+    import shutil
+    return shutil.which("gswin64c")
 
 
 # --- Tesseract (OCR: авто-разбор макета, v1.2). Бандл: tesseract/ рядом с приложением. ---
