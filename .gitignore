@@ -22,3 +22,4 @@ _test_*
 
 # бандл tesseract (~139 МБ) — ставится отдельно, не в репозиторий
 tesseract/
+brochure/
