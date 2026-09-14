@@ -7,12 +7,16 @@ E:/my soft game/scripts/gen_ref.py, рецепт 2026-09): чистый ленд
 режима «Изображения» (сначала эталон trusted-клик «+» + ↓↓↓→Enter, затем запасной
 путь для UI 2026-09-14 — JS-click «+» и клик по пункту плоского меню) -> промпт с
 верификацией -> DOM-поллинг img -> canvas toDataURL. Аккаунт — строго
-olgerd.borison@gmail.com (префлайт: e-mail в DOM; mismatch -> стоп).
+olgerd.borison@gmail.com (префлайт: e-mail в DOM; активен другой из уже
+залогиненных -> переключение через AccountChooser строго на него, пароль не
+вводим; не вышло -> стоп).
 
 Кадры (квадрат 1:1, >=1024, без людей и текста): flyer_front.jpg — интерьер
 студии красоты; flyer_back.jpg — мягкая абстрактная текстура. Валидация PIL:
 размер/аспект/не однотон; JPEG <=2000 px q90 в samples/. Ряд на каждый кадр —
-gen_registry.csv. Лимит подписки -> exit 3 (не поллить). Идемпотентно: готовые
+gen_registry.csv. Лимит подписки -> читаем из сообщения дату/время сброса
+(часы Gemini отстают на 1 ч — берём показанное +1 ч; дата может быть другим
+днём), ждём до сброса +2 мин и продолжаем ту же очередь. Идемпотентно: готовые
 файлы не перезагенерируются.
 
   python samples/gen_flyer_photos.py
@@ -23,6 +27,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,6 +46,10 @@ REG_HEADER = ["kind", "name", "frame", "prompt", "model", "date_utc",
 MIN_SIDE = 1024
 MAX_SIDE = 2000     # репозиторий не раздуваем; шаблонам хватает (поле A6 ~1300 px @300dpi)
 PACE_S = 90
+# род. падеж месяцев — для дат вида «15 сентября» в сообщении о лимите
+MONTHS = {"января": 1, "февраля": 2, "марта": 3, "апреля": 4, "мая": 5,
+          "июня": 6, "июля": 7, "августа": 8, "сентября": 9, "октября": 10,
+          "ноября": 11, "декабря": 12}
 
 JOBS = [
     ("flyer_front", "Интерьер студии красоты: мягкий тёплый рассеянный свет, "
@@ -61,7 +70,8 @@ REMARKS = ["", "Важно: кадр целиком без текста, бук�
 # блоком выбора режима «Изображения». 2026-09-14 UI сменился: trusted-клик по «+»
 # больше не открывает оверлей (открывается JS .click()), а меню стало ПЛОСКИМ
 # («Изображения» — первый пункт, без «Другие варианты» ↓↓↓→). Пробуются оба пути:
-# сначала эталонный (trusted + клавиши), затем новый (JS-click + клик пункта).
+# сначала новый (JS-click + клик пункта), затем эталонный (trusted + клавиши).
+# При лимите fail несёт окно текста сообщения — по нему парсится время сброса.
 FRAME = r'''
 import json, time, base64, os
 PROMPT = {prompt_json}
@@ -259,15 +269,20 @@ def gen_image():
                 .slice(-1).map(e => (e.innerText||'').slice(0,200))[0] || ''}}; }})()""")
 
 def limit_in_page():
-    low = (js("(document.body.innerText||'').toLowerCase()") or "")
-    return next((m for m in {LIMIT_MARKERS_JS} if m in low), None)
+    txt = js("(document.body.innerText||'')") or ""
+    low = txt.lower()
+    for m in {LIMIT_MARKERS_JS}:
+        i = low.find(m)
+        if i >= 0:
+            return m, txt[max(0, i - 120):i + 320]   # окно текста: там дата/время сброса
+    return None
 
 img_found = False
 while time.time() - t0 < TIMEOUT:
     time.sleep(2.5)
     lim = limit_in_page()
     if lim:
-        fail("limit_reached", marker=lim)
+        fail("limit_reached", marker=lim[0], msg=lim[1])
     st = gen_image() or {{"n": 0}}
     if st.get("n", 0) > 0:
         img_found = True
@@ -316,7 +331,7 @@ def registry_append(row):
 
 
 def preflight():
-    """Aктивный аккаунт gemini — ACCOUNT; иначе стоп (скилл: mismatch/login_wall)."""
+    """Aктивный аккаунт gemini — ACCOUNT; mismatch/login_wall — возвращаем статус."""
     res = gen_ref.harness_run(PREFLIGHT_SCRIPT, 150)
     if not res.get("ok"):
         return res.get("error", "?"), []
@@ -324,6 +339,59 @@ def preflight():
     if ACCOUNT in emails:
         return "ok", emails
     return "account_mismatch", emails
+
+
+def switch_script():
+    """AccountChooser: клик по строке строго ACCOUNT среди уже залогиненных."""
+    return SWITCH_SCRIPT.replace("__ACC__", json.dumps(ACCOUNT))
+
+
+def parse_reset(msg):
+    """Момент сброса лимита по системному времени из текста сообщения Gemini.
+
+    Часы Gemini отстают на 1 ч (показано 20:33 -> у нас 21:33). Дата в сообщении
+    может быть другим днём; без даты — сегодня, а если момент уже прошёл — завтра.
+    """
+    m = re.search(r"\b(\d{1,2}):(\d{2})\b", msg or "")
+    if not m:
+        return None
+    hh, mi = int(m.group(1)) % 24 + 1, int(m.group(2))
+    roll = dt.timedelta(days=1) if hh == 24 else dt.timedelta()  # 23:xx -> полночь+
+    hh %= 24
+    now = dt.datetime.now()
+    day = mo = yr = None
+    d1 = re.search(r"\b(\d{1,2})[.](\d{1,2})(?:[.](\d{2,4}))?\b", msg)
+    if d1 and 1 <= int(d1.group(1)) <= 31 and 1 <= int(d1.group(2)) <= 12:
+        day, mo = int(d1.group(1)), int(d1.group(2))
+        if d1.group(3):
+            yr = int(d1.group(3))
+            yr += 2000 if yr < 100 else 0
+    else:
+        d2 = re.search(r"\b(\d{1,2})\s+(" + "|".join(MONTHS) + r")\b", msg.lower())
+        if d2:
+            day, mo = int(d2.group(1)), MONTHS[d2.group(2)]
+    try:
+        t = dt.datetime(yr or now.year, mo or now.month, day or now.day, hh, mi) + roll
+    except ValueError:
+        return None
+    while t <= now and day is None:   # время без даты уже минуло -> завтра
+        t += dt.timedelta(days=1)
+    return t
+
+
+def wait_until(t):
+    """Спать до t + 2 мин (для верности). False, если ждать больше суток."""
+    target = t + dt.timedelta(minutes=2)
+    secs = (target - dt.datetime.now()).total_seconds()
+    if secs > 26 * 3600:
+        return False
+    log(f"ждём сброс лимита: до {target:%d.%m %H:%M} по системному "
+        f"времени (ждём {secs / 3600:.1f} ч) …")
+    while True:
+        s = (target - dt.datetime.now()).total_seconds()
+        if s <= 0:
+            return True
+        time.sleep(min(s, 600))
 
 
 PREFLIGHT_SCRIPT = r'''
@@ -388,6 +456,70 @@ print(MARK + json.dumps({"ok": True, "emails": emails, "composer": comp}))
 '''
 
 
+SWITCH_SCRIPT = r'''
+import json, time
+MARK = "###JSON###"
+ACC = __ACC__
+tab = None
+try:
+    for t in list_tabs():
+        if "gemini.google.com" in (t.get("url") or ""):
+            switch_tab(t["targetId"]); tab = t; break
+except Exception:
+    pass
+if tab is None:
+    new_tab("https://accounts.google.com/AccountChooser?hl=ru")
+else:
+    js("location.assign('https://accounts.google.com/AccountChooser?hl=ru&continue="
+       "https%3A%2F%2Fgemini.google.com%2Fapp')")
+try: wait_for_load()
+except Exception: pass
+
+# ровно один клик по строке с нужным e-mail; чужие аккаунты не трогаем
+CLICK = """(() => { const acc = "__ACC_JS__".toLowerCase();
+    const allDeep = (r, a = []) => { for (const e of r.querySelectorAll('*')) {
+        a.push(e); if (e.shadowRoot) allDeep(e.shadowRoot, a); } return a; };
+    const hit = allDeep(document).find(e => (e.textContent || '').trim().toLowerCase() === acc);
+    if (!hit) return 'no_row';
+    let t = hit, row = null;
+    for (let k = 0; k < 8 && t; k++, t = t.parentElement) {
+        if (/^(a|button)$/.test(t.tagName.toLowerCase()) ||
+            /list-item|account|chooser|option/i.test(t.tagName + ' ' + (t.className || ''))) { row = t; break; }
+    }
+    (row || hit).click();
+    return 'clicked'; })()"""
+r = None
+for _ in range(24):
+    r = js(CLICK.replace("__ACC_JS__", ACC))
+    if r == "clicked":
+        break
+    if "accounts.google.com" not in (page_info().get("url") or ""):
+        break                      # chooser не появился — возможно, уже нужен вход
+    time.sleep(1.25)
+try: wait_for_load()
+except Exception: pass
+for _ in range(12):
+    if "gemini.google.com" in (page_info().get("url") or ""):
+        break
+    time.sleep(1.25)
+print(MARK + json.dumps({"ok": r == "clicked", "click": r,
+                         "url": page_info().get("url")}))
+'''
+
+
+def wait_for_reset(msg):
+    """Дождаться сброса лимита (сообщение Gemini -> системное время + 2 мин)."""
+    t = parse_reset(msg)
+    if not t:
+        log("в сообщении о лимите нет даты/времени сброса — нужен человек")
+        return "unknown"
+    if not wait_until(t):
+        log(f"сброс {t:%d.%m %H:%M} — ждать дольше суток, останавливаюсь")
+        return "too_far"
+    log("лимит сброшен, продолжаем генерацию")
+    return "ok"
+
+
 def validate(path):
     """Валидация фона: >=MIN_SIDE, квадрат ~1:1, не однотон (std>8)."""
     from PIL import Image
@@ -449,14 +581,14 @@ def gen_one(name, prompt_base, attempt_note, last_done):
                              "file": "", "sha256": "", "status": f"fail:{err}",
                              "elapsed_s": elapsed, "notes": str(res)[:200]})
             if err == "limit_reached":
-                return "limit", None
+                return "limit", None, res
             # flaky UI-моменты (оверлей, отправка, извлечение) — ретрай с переразметкой;
             # стендовые (login/стенд таймаут харнесса) — стоп
             if err in ("image_mode_not_selected", "prompt_mismatch", "send_failed",
                        "extract_failed", "timeout_or_no_image", "composer_not_found"):
                 log(f"{name}: {err} — ретрай")
-                return "retry", time.time()
-            return "fail", None
+                return "retry", time.time(), res
+            return "fail", None, res
         src = Path(res["file"])
         problems = validate(src)
         if problems:
@@ -466,7 +598,7 @@ def gen_one(name, prompt_base, attempt_note, last_done):
                              "status": "fail:validation", "elapsed_s": elapsed,
                              "notes": "; ".join(problems)})
             log(f"{name}: валидация — {'; '.join(problems)}")
-            return "retry", time.time()
+            return "retry", time.time(), None
         to_jpeg(src, target)
         registry_append({"kind": "flyer_bg", "name": name, "frame": "1",
                          "prompt": prompt, "model": MODEL, "date_utc": now,
@@ -475,35 +607,51 @@ def gen_one(name, prompt_base, attempt_note, last_done):
                          "notes": f"{res.get('w')}x{res.get('h')}; "
                                   f"mode_via={res.get('mode_via')}"})
         log(f"{name}: ок -> {target} ({elapsed} с)")
-        return "ok", time.time()
+        return "ok", time.time(), res
 
 
 def main():
     state, emails = preflight()
+    if state == "account_mismatch":
+        # несколько аккаунтов уже залогинены — переключаемся строго на ACCOUNT
+        log(f"активен не {ACCOUNT} (emails={emails}) — пробую переключить аккаунт")
+        sw = gen_ref.harness_run(switch_script(), 150)
+        log(f"переключение: {sw}")
+        state, emails = preflight()
     if state != "ok":
         log(f"ОСТАНОВКА: {state} (emails={emails}) — по правилам скилла генерация "
-            f"не выполняется; аккаунт не переключать.")
+            f"не выполняется; за пользователя не логинимся.")
         return 2
     log(f"аккаунт ok: {ACCOUNT}")
     last_done = None
+    exit_code = 0
     for name, base in JOBS:
         if (HERE / f"{name}.jpg").exists():
             log(f"{name} уже есть — пропуск (идемпотентность)")
             continue
-        for attempt in (1, 2, 3):
-            status, last_done = gen_one(name, base, REMARKS[min(attempt - 1, 1)],
+        attempt = 1
+        while attempt <= 3:
+            status, done, res = gen_one(name, base, REMARKS[min(attempt - 1, 1)],
                                         last_done)
-            if status in ("ok", "limit"):
+            if done is not None:
+                last_done = done
+            if status == "ok":
                 break
+            if status == "limit":
+                wr = wait_for_reset((res or {}).get("msg") or "")
+                if wr == "ok":
+                    attempt += 1     # лимит не «наш» провал — кадр пробуем заново
+                    continue
+                log("остаток очереди не генерируем: ждём человека")
+                return 2
             if status == "fail":
                 log(f"{name}: стендовая ошибка — стоп по кадру (см. реестр)")
                 break   # login/стендового рода — повтор тот же промпт не спасёт
+            attempt += 1             # retry
         else:
             log(f"{name}: needs_human_review (3 попытки)")
-        if status == "limit":
-            log("ЛИМИТ Gemini — мягкая остановка, остаток не поллить.")
-            return 3
-    return 0
+            exit_code = 1
+    return exit_code
 
 
 if __name__ == "__main__":
