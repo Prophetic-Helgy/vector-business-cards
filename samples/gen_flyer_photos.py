@@ -217,7 +217,10 @@ def send_button():
         return {{x: r.x + r.width/2, y: r.y + r.height/2}}; }})()""")
 
 def sent_ok():
-    return not (editor_text() or "").strip()
+    # после отправки открывается /app/chat/…; бабл пользователя в чате — тоже
+    # .ql-editor с текстом промпта, поэтому на «редактор опустел» полагаться нельзя
+    # (фикс 2026-09-15: серии send_failed у кадров, реально ушедших в генерацию).
+    return "/chat/" in (page_info().get("url") or "") or not (editor_text() or "").strip()
 
 sent = False
 # путь A (UI 2026-09-14): JS .click() по «Отправить сообщение» — проверен diag
